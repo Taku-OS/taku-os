@@ -59,7 +59,7 @@ final class ScreenOutfitCard extends LinearLayout {
         row.addView(photo, tile);
         row.addView(card.label("Try this on?", TakuText.BODY_18_TALL, COLORS.labelsPrimary));
         card.content.addView(row);
-        card.content.addView(card.label("Cloud AI uses this image and your front camera video for up to 60 seconds. "
+        card.content.addView(card.label("Cloud AI uses this image and your front camera video for up to 3 minutes. "
                 + "Charges may apply.", TakuText.BODY_14_COMPACT, COLORS.labelsSecondary), card.spaced(TakuSpace.REGULAR));
         card.primary.setFilterTouchesWhenObscured(true);
         return card;

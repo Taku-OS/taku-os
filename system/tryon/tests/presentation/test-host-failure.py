@@ -39,14 +39,20 @@ public final class CallTryOnService extends Context {
     ShoppingPreviewWindow window;LocalShoppingFrameBridge bridge;Object transport;Resource reference;
     boolean released,destroyed,resultShown;long began,revision,admissionGeneration,inputs,outputs;
     String state="starting",detail="",code="none";int stops,foregroundStops,videoStarts;
-    static Snapshot last = new Snapshot("stopped","","none",false,60,0,0,"closed");
-    boolean cleanupNeedsRetry,foregroundStarted,liveIsland;
+    static Snapshot last = new Snapshot("stopped","","none",false,180,0,0,"closed");
+    boolean cleanupNeedsRetry,foregroundStarted,liveIsland,applying,closingPreview,relayCleanup;
+    long sessionLimitMs=180_000L;
+    volatile TryOnDevkitClient.Lease devkitLease;
+    volatile long devkitConnectedElapsedMs;
+    final AtomicBoolean devkitCompleted=new AtomicBoolean();
+    void stopOutput(){}
+    void applyToCall(){applying=true;}
     ScreenOutfitPreparation preparingIsland;
     String notifiedDetail,notifiedIsland;int posts;
     void notifyCamera(String label){notifiedIsland=label;notifiedDetail=detail;posts++;}
     void stopSelf(){stops++;}void stopForeground(int value){foregroundStops++;}
     void startVideo(){videoStarts++;}
-''' + block(service, r'^    public static final class Snapshot\s*\{') + '\n'.join(method(service, n) for n in ['publish', 'prepareIsland', 'clearPreparingIsland', 'showCamera', 'presentationFailed', 'finish', 'showFeedback', 'releaseIfClosed', 'releaseAdmission']) + block(service, r'^    private boolean applyPresentation\(') + r'''
+''' + block(service, r'^    public static final class Snapshot\s*\{') + '\n'.join(method(service, n) for n in ['completeDevkitLeaseIfNeeded', 'publish', 'prepareIsland', 'clearPreparingIsland', 'showCamera', 'presentationFailed', 'finish', 'showFeedback', 'releaseIfClosed', 'releaseAdmission']) + block(service, r'^    private boolean acceptDevkitLease\(') + block(service, r'^    private boolean applyPresentation\(') + r'''
     static int checks;
     static void check(boolean value,String message){checks++;if(!value)throw new AssertionError(message);}
     static CallTryOnService fresh(){TryOnResultWindow.shows=0;TryOnResultWindow.last=null;return new CallTryOnService();}
@@ -83,9 +89,9 @@ public final class CallTryOnService extends Context {
         w.setFullscreen(false);
         check("preview".equals(w.presentation()),"return to floating view");
         w.setCollapsed(true);
-        check("compact".equals(last.presentation) && "Live · 1:00".equals(current.notifiedIsland),"minimize button posts island immediately");
+        check("compact".equals(last.presentation) && "Live · 3:00".equals(current.notifiedIsland),"minimize button posts island immediately");
         current.began-=24000;current.publish();
-        check("Live · 0:36".equals(current.notifiedIsland),"countdown follows same session");
+        check("Live · 2:36".equals(current.notifiedIsland),"countdown follows same session");
         frame(w);
         check("compact".equals(last.presentation),"results cannot reopen a minimized window");
         check(current.applyPresentation("expand")&&"preview".equals(last.presentation),"restore the same preview");
@@ -109,7 +115,7 @@ public final class CallTryOnService extends Context {
         check("preview".equals(w.presentation())&&!w.automaticReveal,"animated reveal stays floating");
         w=open(original);w.setCollapsed(true);frame(w);
         check("compact".equals(last.presentation) && current.preparingIsland==null &&
-                "Live · 1:00".equals(current.notifiedIsland),"explicit early minimize hands over to Live");
+                "Live · 3:00".equals(current.notifiedIsland),"explicit early minimize hands over to Live");
         w=open(original);preparing=current.preparingIsland;
         preparing.stop.run();
         check(current.terminating.get() && "user_stop".equals(current.code) && preparing.closes==1,
@@ -123,7 +129,7 @@ public final class CallTryOnService extends Context {
         check(!w.systemCompact && current.preparingIsland==null && !current.terminating.get(),
                 "Home unavailable enables local controls, without stopping camera");
         frame(w);w.setCollapsed(true);
-        check(w.systemCompact && "Live · 1:00".equals(current.notifiedIsland),
+        check(w.systemCompact && "Live · 3:00".equals(current.notifiedIsland),
                 "Home availability is independent of the minimized Live island");
         ScreenOutfitIsland.enabled=false;
         w=open(original);
@@ -134,19 +140,47 @@ public final class CallTryOnService extends Context {
         for(boolean live:new boolean[]{true,false}){
             Request outfit=new Request("outfit",new Uri("content"),"",0,0,new Config(),-1,live);
             w=open(outfit);
-            check(!w.systemCompact && current.notifiedIsland==null && current.preparingIsland==null,"editor and LIVE keep original presentation");
+            check(w.systemCompact==!live && current.notifiedIsland==null && (current.preparingIsland==null)==live, "only LIVE skips Home");
+            check(w.apply==null,"outfit cannot take over calls");
             frame(w);
-            check("fullscreen".equals(last.presentation),live?"LIVE still opens fullscreen":"editor still opens fullscreen");
+            check((live?"fullscreen":"preview").equals(last.presentation),"only LIVE opens fullscreen");
             w=open(outfit);w.deferAnimation=true;frame(w);
             Runnable delayed=w.pending;
             w.deferAnimation=false;w.setCollapsed(true);delayed.run();frame(w);
             check("compact".equals(last.presentation),"late completion cannot override manual minimize");
         }
         w=open(new Request("character",new Uri("content"),"",0,0,new Config(),-1,false));
-        check("preview".equals(w.presentation()) && current.preparingIsland==null,"character starts with the camera preview");
+        check(w.systemCompact && current.preparingIsland!=null && w.apply==null,"character uses the same Home preparation");
         frame(w);check("preview".equals(last.presentation),"character keeps its preview");
+        w=open(new Request("meeting",new Uri("content"),"",0,0,new Config(),-1,false));
+        check(w.systemCompact && current.preparingIsland!=null && w.apply!=null,"review for a call");
+        frame(w);check("preview".equals(last.presentation)&&!current.applying,"private first frame");
+        w.setCollapsed(true);
+        check("Private · 3:00".equals(current.notifiedIsland)&&!current.applying,"private while minimized");
+        w.setCollapsed(false);
+        check(!current.applyPresentation("apply")&&!current.applying,"external presentation cannot apply");
     }
-    public static void main(String[] ignored){
+    static void leaseSettlement() throws Exception {
+        for (String id : List.of("lucy", "xmax")) {
+            CallTryOnService s=fresh();
+            s.finish("stopped","stopped","user_stop");
+            check(!s.acceptDevkitLease(new TryOnDevkitClient.Lease(id)), "cancelled lease must not start RTC");
+            s.completeDevkitLeaseIfNeeded();
+            check((id+":connect_failed:0").equals(TryOnDevkitClient.events.poll(2, java.util.concurrent.TimeUnit.SECONDS)), "refund late lease once");
+            check(s.devkitLease==null && s.devkitCompleted.get(), "release late lease");
+        }
+        CallTryOnService s=fresh();
+        s.began=1;
+        check(s.acceptDevkitLease(new TryOnDevkitClient.Lease("normal")), "live lease accepted");
+        SystemClock.now=12000;
+        s.devkitConnectedElapsedMs=SystemClock.elapsedRealtime()-250;
+        s.finish("stopped","stopped","user_stop");
+        s.completeDevkitLeaseIfNeeded();
+        check("normal:completed:1".equals(TryOnDevkitClient.events.poll(2, java.util.concurrent.TimeUnit.SECONDS)), "bill connected time once");
+    }
+    public static void main(String[] ignored) throws Exception {
+        leaseSettlement();
+        SystemClock.now=1000;
         firstResults();
         String[] failures={"system_island_timeout","system_island_unavailable","system_island_disconnected",
             "system_island_binding_died","system_island_bind_failed","system_island_layout_failed",
@@ -174,7 +208,7 @@ public final class CallTryOnService extends Context {
             check("preview_host_failed".equals(s.code)&&"preview_host_failed".equals(s.journal.failure),"unknown host data is normalized before state/diagnostic publication");
             check(!s.detail.contains("private.example"),"raw factory response never reaches product text");s.window.camera.complete();
         }
-        CallTryOnService s=fresh();s.showCamera();s.window.actions.resultReady();
+        CallTryOnService s=fresh();s.showCamera();s.window.cameraReady();s.window.frame();
         int before=s.window.renders;
         for (int i=1; i<=99; i++) {
             s.outputs=i;s.publish();s.window.actions.resultReady();
@@ -197,6 +231,8 @@ final class ShoppingPreviewWindow {
 ''' + block(window, r'^    interface Actions\s*\{') + r'''
     int renders;
     boolean systemCompact;
+    Runnable apply;
+    void enableCallReview(Runnable action){apply=action;}
     void setSystemCompact(boolean enabled){systemCompact=enabled;}
 ''' + block(window, r'^    private boolean screenOutfit\(') + r'''
     ShoppingIslandGeometry.Mode mode=ShoppingIslandGeometry.Mode.PREVIEW;
@@ -284,21 +320,26 @@ class Request {
     }
 }
 class TryOnController {
-    static final String CHARACTER="character",OUTFIT="outfit";static Request previous;
+    static final String CHARACTER="character",OUTFIT="outfit",MEETING="meeting";static Request previous;
     static Bundle result(boolean ok,String code){return new Bundle(ok);}
     static Bundle start(Context c,Request req){previous=req;return result(true,"starting");}
     static Config configuration(Context c,String mode){return new Config();}
 ''' + block(controller,r'^    private static void validateMode') + block(controller,r'^    static synchronized Bundle startScreenOutfit\(') + block(controller,r'^    public static synchronized Bundle retry\(Context context,Predicate') + r'''
 }
-class Context {void unregisterComponentCallbacks(Object o){}}
+class TryOnDevkitClient {
+    static class Lease {final String leaseId; Lease(String id){leaseId=id;}}
+    static final java.util.concurrent.BlockingQueue<String> events=new java.util.concurrent.LinkedBlockingQueue<>();
+    static void completeSession(Context context,String id,String status,int seconds){events.add(id+":"+status+":"+seconds);}
+}
+class Context {Context getApplicationContext(){return this;} void unregisterComponentCallbacks(Object o){}}
 class Resource {void close(){}void shutdown(){}void shutdownNow(){}}
-class Handler {void postDelayed(Runnable r,long delay){}void removeCallbacks(Runnable r){}}
+class Handler {void post(Runnable r){r.run();} void postDelayed(Runnable r,long delay){}void removeCallbacks(Runnable r){}}
 class Admission {void release(long generation){}}
 class Params {float alpha=1;int flags;void setBlurBehindRadius(int radius){}}
 class Root {void setAlpha(float value){}}
 class WindowManager {static class LayoutParams {static final int FLAG_BLUR_BEHIND=4,FLAG_NOT_TOUCHABLE=16;}}
 class Build {static class VERSION {static final int SDK_INT=37;}}
-class SystemClock {static long elapsedRealtime(){return 1000;}}
+class SystemClock {static long now=1000;static long elapsedRealtime(){return now;}}
 '''
 
 home = os.environ.get('JAVA_HOME')

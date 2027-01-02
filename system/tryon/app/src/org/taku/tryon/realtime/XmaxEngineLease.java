@@ -5,6 +5,7 @@ import java.util.function.BooleanSupplier;
 
 /** Serializes Agora's process-global engine across retiring media segments. No Android or network state. */
 final class XmaxEngineLease {
+    static final XmaxEngineLease PROCESS_GLOBAL = new XmaxEngineLease();
     private Object owner;
     private boolean retiring;
     synchronized boolean acquire(Object candidate, BooleanSupplier cancelled, long timeoutMs) throws InterruptedException {

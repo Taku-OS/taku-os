@@ -12,8 +12,9 @@ controller validates app UI actions and calls to the
 | `taku.cosplay.voice.v1` | [Character contract](../system/tryon/contract/org/taku/cosplay/api/CosplayContract.java). Validated installed Home package and signer, current invocation, bounded reference JPEG, and short-lived one-use ticket. |
 | `redeem at content://org.agentos.shopping.api` | [LIVE contract](../system/tryon/contract/org/taku/tryon/contract/LiveTryOnContract.java). A source-issued, one-use admission bound to the target's identity and expiring source reference. Native redeems the admission only after the caller's explicit start. |
 
-The built-in `taku_phone.try_on` receives a semantic mode (outfit, character or choose).
-For screen clothing, target is optional. No external registration is needed.
+The built-in `taku_phone.try_on` receives a semantic mode (outfit, character, meeting or choose).
+For screen clothing, target is optional. For meeting, screen=true selects a garment from this
+invocation. Otherwise the user can provide a brief. No external registration is needed.
 The trusted broker supplies threadId and turnId to `assistant/try-on` separately from request.
 Home checks both against its active turn. INVALID_ARGUMENT rejects unsupported parameters.
 NO_FRESH_REFERENCE means that a new system invocation on a permitted image is required.
@@ -40,8 +41,33 @@ restores the same session.
 
 For a screen reference, API `retry` returns `confirmation_required`. After a
 failure the user may choose **Review item** and explicitly tap **Try on** again
-before the original confirmation expires. Editor outfits and LIVE invitations
-still expand to full screen by default.
+before the original confirmation expires. All three editor modes open floating
+previews. Only the separate LIVE flow keeps its full-screen default.
+
+## Meeting camera output
+
+Without a screen garment, Home presents the Agent’s clothing suggestion. On the
+user’s tap, signed Home can ask the app for a 15-second, single-use suggestion
+ticket. The ticket binds a single garment description and cannot start video.
+Lock, cancellation, expiration, missing setup or a changed draft prevent deferred
+generation. A subsequent **Try on** tap on the rendered garment starts a private
+preview. Supplying an approved screen crop skips garment generation entirely.
+
+Only **Apply to call** on a decoded private meeting preview can request output.
+A read-only check precedes camera release. The app waits for Camera2 closure
+before acquiring the system relay. `status.callOutput` distinguishes waiting
+for a call frame from an acknowledged return frame. This cannot prove that a
+remote attendee has received the frame. Stop, timeout, lock, loss of the client
+or a stream identity change ends the lease. Unconfirmed recovery is an error.
+
+The Pixel relay needs the protected control, source, lease and return directories
+under `/data/misc/taku-meeting-camera-relay` and the matching effect reader.
+An image with only the original `taku-camera-effect/cloud-relay` does not expose
+this channel. A client allowlist alone is insufficient. The app keeps the preview
+private on unsupported builds. No fallback writes the camera process’s private
+directory or changes its permissions.
+
+## LIVE and provider lifecycle
 
 The LIVE launch Intent does not carry prepared image data. A successful
 redemption can include an optional portrait reference URI. Its absence remains
@@ -53,12 +79,20 @@ A setting change, reference import, or status read never starts the camera or a
 provider session. The explicit start path validates camera and overlay
 permissions, source expiry, configured credentials and exclusive ownership.
 Provider credentials use bounded write-only pipes and encrypted device storage.
-For XMax reference preparation, save or remove the independent fal matting key
+The UI and `configure` accept a source per mode. Both JSON and extras support
+`source=taku` or `source=byok`. Read `source` and `effectiveSource` in each mode's
+status. Taku XMax uses Global. A confirmed sign-out with a saved provider key
+allows the own-key fallback. An unavailable account check does not.
+Vidu and explicit BYOK use only personal keys, including the fal key for meeting
+images and a separate fal matting key where required. The video session lasts
+up to three minutes or the shorter provider limit.
+
+For XMax BYOK reference preparation, save or remove the independent fal matting key
 in Try-On settings. Agents write it to `content://org.taku.tryon.api/credentials/matting`
 or remove it with `clearCredential` using `provider=matting`. Both surfaces use
 the same store and show its configured state as `mattingKeyConfigured` in the
 API. Lucy and matting keys accept up to 1,024 ASCII characters after trimming,
-and XMax accepts up to 4,096. The pipe limit is 4,098 bytes.
+and XMax and Vidu each accept up to 4,096. The pipe limit is 4,098 bytes.
 
 A valid result requires a decoded returned model frame. Retry is explicit.
 Stop, expiry, screen-off, and terminal failures release resources or hold the

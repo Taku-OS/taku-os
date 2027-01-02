@@ -69,19 +69,20 @@ data class CharacterTryOnState(
   val outfit: Boolean = false,
   val target: OutfitTarget = OutfitTarget.Top,
   val selection: OutfitSelection? = null,
+  internal val meetingBrief: String? = null,
   val mode: TryOnMode = if (outfit) TryOnMode.Outfit else TryOnMode.Character,
 ) {
   // Only the local selection UI can confirm a crop. The capsule never carries that action.
   internal val outfitPending: Boolean get() = outfit && when (phase) {
     CharacterTryOnPhase.Checking, CharacterTryOnPhase.Starting -> true
-    CharacterTryOnPhase.Confirming -> selection == null && mode != TryOnMode.Choose
+    CharacterTryOnPhase.Confirming -> selection == null && mode != TryOnMode.Choose && meetingBrief == null
     CharacterTryOnPhase.Failed -> false
   }
   internal val title: String get() = when (phase) {
     CharacterTryOnPhase.Checking -> if (outfit) "Checking outfit preview…" else "Checking character preview…"
     CharacterTryOnPhase.Confirming -> when (mode) {
       TryOnMode.Choose -> "What would you like to try?"
-      TryOnMode.Meeting -> "Try this for your call?"
+      TryOnMode.Meeting -> if (meetingBrief == null) "Try this for your call?" else "Try this meeting look?"
       TryOnMode.Character -> label?.let { "Try $it?" } ?: "Try this character’s look?"
       TryOnMode.Outfit -> "Try this on?"
     }

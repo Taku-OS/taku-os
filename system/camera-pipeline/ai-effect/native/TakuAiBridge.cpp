@@ -220,6 +220,7 @@ binder_status_t unusedTransaction(AIBinder*, transaction_code_t, const AParcel*,
 constexpr int32_t kGateVersion = 1;
 constexpr int64_t kMaxGateLeaseNs = 250000000;
 constexpr const char* kGateControllerSid = "u:r:su:s0";
+constexpr const char* kPixelBrokerSid = "u:r:taku_broker:s0";
 struct GateRequest {
     int32_t version = 0, op = -1, expectedEnabled = -1, target = -1;
     ndk::SpAIBinder owner;
@@ -297,7 +298,7 @@ public:
         }
     };
     // Only reached through transact's UID/PID/SID checks. No shell or callback
-    // executes while holding a native lock. The root writer lives in its JVM.
+    // executes while holding a native lock. The authorized writer lives in its JVM.
     binder_status_t controlGate(const AParcel* in, AParcel* out) {
         GateRequest r;
         if (AParcel_readInt32(in, &r.version) || AParcel_readInt32(in, &r.op) ||
@@ -840,18 +841,22 @@ Bridge& bridge() {
 void* create(void* value) { return value; }
 void destroy(void*) {}
 binder_status_t transact(AIBinder*, transaction_code_t code, const AParcel* in, AParcel* out) {
-    if (AIBinder_getCallingUid() != 0) return STATUS_PERMISSION_DENIED;
+    const auto uid = AIBinder_getCallingUid();
+    const char* sid = AIBinder_getCallingSid ? AIBinder_getCallingSid() : nullptr;
+    if (code == 5) {
+        const bool debugController = uid == 0 && sid && std::strcmp(sid, kGateControllerSid) == 0;
+        const bool pixelBroker = std::strcmp(kAiPropertyName, "sys.taku.camera.ai") == 0 &&
+            uid == 1000 && sid && std::strcmp(sid, kPixelBrokerSid) == 0;
+        if ((!debugController && !pixelBroker) || AIBinder_getCallingPid() <= 0)
+            return STATUS_PERMISSION_DENIED;
+    } else if (uid != 0) {
+        return STATUS_PERMISSION_DENIED;
+    }
     // A root debug shell may control/read metrics, but cannot supply camera
     // pixels from the stock permissive su domain. Both frame operations require
     // the dedicated, binary-policy-audited enforcing processor SID.
     if (code == 1 || code == 2) {
-        const char* sid = AIBinder_getCallingSid ? AIBinder_getCallingSid() : nullptr;
         if (!sid || std::strcmp(sid, kProcessorSid) != 0) return STATUS_PERMISSION_DENIED;
-    }
-    if (code == 5) {
-        const char* sid = AIBinder_getCallingSid ? AIBinder_getCallingSid() : nullptr;
-        if (!sid || std::strcmp(sid, kGateControllerSid) != 0 || AIBinder_getCallingPid() <= 0)
-            return STATUS_PERMISSION_DENIED;
     }
     auto& b = bridge();
     switch (code) {

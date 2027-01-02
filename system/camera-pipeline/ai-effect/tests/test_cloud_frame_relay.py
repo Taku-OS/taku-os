@@ -19,6 +19,8 @@ SOURCE = HERE / 'java/org/taku/camera/effect/CloudFrameRelay.java'
 
 HARNESS = r'''
 package org.taku.camera.effect;
+import android.system.Os;
+import android.system.OsConstants;
 import java.io.InputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.file.*;
@@ -31,10 +33,13 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.Arrays;
 public final class CloudRelayPolicyHostTest implements AutoCloseable {
-    static final long SESSION_LIMIT_MS=90000, REMOTE_TTL_MS=1000,FUTURE_SLOP_MS=100;
+    static final long SESSION_LIMIT_MS=210000, REMOTE_TTL_MS=1000,FUTURE_SLOP_MS=100;
     static final int MAX_PIXELS=1280*960;
+    static final int SYSTEM_UID=1000;
+    final boolean pixel=false;
     static final Set<PosixFilePermission> FILE_MODE=PosixFilePermissions.fromString("rw-------");
     static final Set<PosixFilePermission> DIR_MODE=PosixFilePermissions.fromString("rwx------");
+    static final Set<PosixFilePermission> PIXEL_FILE_MODE=PosixFilePermissions.fromString("rw-r-----");
     final Path directory;
     final Object publishLock=new Object();
     final AtomicLong cacheDeleted=new AtomicLong(),exported=new AtomicLong();
@@ -66,8 +71,8 @@ public final class CloudRelayPolicyHostTest implements AutoCloseable {
     static void lifetime() {
         String token=String.format("%032x", 0x5ab68cd1L);
         check(validSession(token,100001,100000),"positive one millisecond window");
-        check(validSession(token,190000,100000),"exact 90 second upper bound");
-        check(!validSession(token,190001,100000),"no longer session");
+        check(validSession(token,310000,100000),"exact 210 second upper bound");
+        check(!validSession(token,310001,100000),"no longer session");
         check(!validSession(token,100000,100000),"expiry is exclusive");
         check(!validSession(token,99999,100000),"old control cannot reopen");
         for(String invalid:new String[]{null,"",token.toUpperCase(),"/"+token,token+"x"})
@@ -198,6 +203,9 @@ class CloudFrameRelayTests(unittest.TestCase):
             'static int[] sourceDimensions(int width, int height, int rotation) {',
             'static float containScale(int sourceWidth, int sourceHeight, int destinationWidth, int destinationHeight, int rotation) {',
             'private void requireDirectory() throws Exception {',
+            'private Path relayFile(String name) {',
+            'private static void requirePixelIdentity(Path path, boolean directory, int uid, int mode, String role)',
+            'private void requireFile(Path path) throws Exception {',
             'private byte[] read(String name, int limit) throws Exception {',
             'private void atomic(String name, byte[] bytes) throws Exception {',
             'private boolean enabled(Session value, long now) {',
@@ -214,7 +222,9 @@ class CloudFrameRelayTests(unittest.TestCase):
             harness = work / 'CloudRelayPolicyHostTest.java'
             harness.write_text(HARNESS.replace('/* METHODS */', methods))
             mailbox = work / 'private'; mailbox.mkdir()
-            subprocess.run([str(java / 'bin/javac'), '--release', '17', '-Xlint:all', '-d', str(work), str(harness)], check=True, timeout=30)
+            os_doubles = sorted((HERE / 'tests/cloud-relay-host/android/system').glob('*.java'))
+            subprocess.run([str(java / 'bin/javac'), '--release', '17', '-Xlint:all', '-d', str(work), str(harness),
+                            *(str(path) for path in os_doubles)], check=True, timeout=30)
             subprocess.run([str(java / 'bin/java'), '-cp', str(work), 'org.taku.camera.effect.CloudRelayPolicyHostTest', str(mailbox), str(work / 'cleanup-private')], check=True, timeout=15)
 
 

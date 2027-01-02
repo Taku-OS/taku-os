@@ -209,7 +209,7 @@ public class DirectOutfitTryOnActivity extends Activity {
         switch (code) {
             case "missing_key" -> settings("Set up try-on first.",
                     "Connect a model in Try-On settings, then come back to this photo.",
-                    new Intent(this, TryOnActivity.class).setAction(TryOnActivity.OUTFIT_SETTINGS));
+                    new Intent(this, TryOnActivity.class).setAction(TryOnActivity.OUTFIT_SETTINGS).putExtra("settingsMode", mode));
             case "camera_permission_required" -> settings("Camera access is off.",
                     "Allow camera access in Settings to see a live preview.",
                     new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, app));

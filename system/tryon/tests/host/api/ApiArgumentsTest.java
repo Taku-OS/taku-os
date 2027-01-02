@@ -5,6 +5,10 @@ public final class ApiArgumentsTest {
     private static int checks;
     public static void main(String[] args){
         Map<String,Object> values=ApiArguments.parse("{\"mode\":\"character\",\"referenceUri\":\"content://org.taku.tryon.api/reference/current\",\"referenceExpires\":0,\"prompt\":\"a:b\\n\\u89d2\\u8272\"}");
+        check("byok".equals(ApiArguments.parse("{\"mode\":\"meeting\",\"provider\":\"xmax\",\"source\":\"byok\"}").get("source")));
+        check("taku".equals(ApiArguments.parse("{\"source\":\"taku\"}").get("source")));
+        reject("{\"source\":true}");
+        reject("{\"source\":\"byok\",\"source\":\"taku\"}");
         check("character".equals(values.get("mode")));check("content://org.taku.tryon.api/reference/current".equals(values.get("referenceUri")));
         check(Long.valueOf(0).equals(values.get("referenceExpires")));check("a:b\n角色".equals(values.get("prompt")));
         check(ApiArguments.parse(" \n{}\t").isEmpty());

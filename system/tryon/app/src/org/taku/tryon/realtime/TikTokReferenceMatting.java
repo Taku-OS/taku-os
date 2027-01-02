@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.taku.tryon.realtime;
 
+import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
@@ -47,6 +48,50 @@ final class TikTokReferenceMatting {
     static byte[] prepareLiveGarment(byte[] croppedJpeg, String garment, String falKey, long deadlineElapsedMs)
             throws IOException {
         return prepare(croppedJpeg, falKey, deadlineElapsedMs, null, garment);
+    }
+
+    /** Portrait matting via Taku DevKit (/service/fal_birefnet/matting) using the signed-in Taku account. */
+    static byte[] prepareViaDevkit(Context context, byte[] screenshotJpeg, long deadlineElapsedMs, String sourcePackage)
+            throws IOException {
+        return prepareDevkit(context, screenshotJpeg, deadlineElapsedMs, sourcePackage, null);
+    }
+
+    /** Garment segmentation via Taku DevKit (/service/fal_sam3/segment) using the signed-in Taku account. */
+    static byte[] prepareLiveGarmentViaDevkit(Context context, byte[] croppedJpeg, String garment, long deadlineElapsedMs)
+            throws IOException {
+        return prepareDevkit(context, croppedJpeg, deadlineElapsedMs, null, garment);
+    }
+
+    private static byte[] prepareDevkit(Context context, byte[] source, long deadlineElapsedMs,
+            String sourcePackage, String garment) throws IOException {
+        long deadline = Math.min(deadlineElapsedMs, SystemClock.elapsedRealtime() + MAX_WORK_MS);
+        boolean liveGarment = garment != null;
+        byte[] cropped = null, maskBytes = null;
+        try {
+            check(deadline);
+            if (liveGarment) {
+                BitmapFactory.Options bounds = jpegBounds(source);
+                if (bounds.outWidth < 128 || bounds.outHeight < 128
+                        || Math.max(bounds.outWidth, bounds.outHeight) > 1920)
+                    throw failure("matting_invalid_reference");
+                cropped = source;
+            } else {
+                cropped = cropScreenshot(source, deadline, sourcePackage);
+            }
+            check(deadline);
+            maskBytes = TryOnDevkitClient.matteReference(context, liveGarment ? "garment" : "portrait", cropped, garment);
+            check(deadline);
+            return composeWhite(maskBytes, deadline);
+        } catch (TryOnDevkitClient.Failure f) {
+            throw failure(f.code);
+        } catch (IOException failure) {
+            throw failure;
+        } catch (Exception | OutOfMemoryError invalid) {
+            throw failure("matting_failed");
+        } finally {
+            if (cropped != null && cropped != source) Arrays.fill(cropped, (byte) 0);
+            if (maskBytes != null) Arrays.fill(maskBytes, (byte) 0);
+        }
     }
 
     private static byte[] prepare(byte[] source, String falKey, long deadlineElapsedMs,

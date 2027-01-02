@@ -8,7 +8,7 @@ final class XmaxStartupDeadlines {
     private boolean sessionStarted, generationStarted, firstFrame, firstFrameTimedOut, stopped;
 
     XmaxStartupDeadlines(long sessionMs, long firstFrameMs) {
-        if (sessionMs <= 0 || sessionMs > 60000 || firstFrameMs <= 0 || firstFrameMs > sessionMs)
+        if (sessionMs <= 0 || sessionMs > 180000 || firstFrameMs <= 0 || firstFrameMs > sessionMs)
             throw new IllegalArgumentException("invalid_request");
         this.sessionMs = sessionMs; this.firstFrameMs = firstFrameMs;
     }

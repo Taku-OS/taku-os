@@ -15,7 +15,7 @@ import org.taku.tryon.common.IslandPublisher;
 final class TryOnResultWindow {
     static final String ACTION="org.taku.tryon.RESULT_ACTION";
     static final String TITLE="Try-on stopped";
-    static final String DISCLOSURE="Camera is off. Retry starts a new cloud session, up to 60 seconds. Provider charges may apply.";
+    static final String DISCLOSURE="Camera is off. Retry starts a new cloud session, up to 3 minutes. Provider charges may apply.";
     private static final Handler MAIN=new Handler(Looper.getMainLooper());
     private static TryOnResultWindow shown;
     final Context context;

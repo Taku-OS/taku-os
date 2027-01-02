@@ -45,7 +45,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/GeneratedFiles.java \
  system/assistant/broker/org/agentos/lab/TurnMedia.java \
  system/assistant/broker/org/agentos/lab/SongAccess.java \
- system/assistant/broker/org/agentos/lab/NativeBridge.java \
+ system/assistant/broker/org/agentos/lab/CameraTryOnRelay.java system/assistant/broker/org/agentos/lab/NativeBridge.java \
  system/assistant/broker/org/agentos/lab/NotebookNoteTool.java \
  system/ai/client/org/agentos/ai/NotebookSocialSource.java \
  system/assistant/broker/org/agentos/lab/UiCardRequest.kt \
@@ -161,7 +161,7 @@ compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/GeneratedFiles.java \
  system/assistant/broker/org/agentos/lab/TurnMedia.java \
  system/assistant/broker/org/agentos/lab/SongAccess.java \
- system/assistant/broker/org/agentos/lab/NativeBridge.java \
+ system/assistant/broker/org/agentos/lab/CameraTryOnRelay.java system/assistant/broker/org/agentos/lab/NativeBridge.java \
  system/assistant/broker/org/agentos/lab/NotebookNoteTool.java \
  system/ai/client/org/agentos/ai/NotebookSocialSource.java \
  system/assistant/broker/org/agentos/lab/UiCardRequest.kt \
@@ -259,5 +259,7 @@ mkdir -p "$task_out/spotify"
 spotify_cp="$task_out/dining:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar:$TASK_BROKER_LIBRARIES"
 "$JDK/bin/javac" --release 17 -cp "$spotify_cp" -d "$task_out/spotify" \
  system/assistant/tests/native-routing/android/media/session/PlaybackState.java \
- system/assistant/tests/native-routing/org/agentos/lab/SpotifyPlaybackTest.java
+ system/assistant/tests/native-routing/org/agentos/lab/SpotifyPlaybackTest.java \
+ system/assistant/tests/native-routing/org/agentos/lab/TryOnDiscoveryTest.java
+"$JDK/bin/java" -cp "$task_out/spotify:$spotify_cp" org.agentos.lab.TryOnDiscoveryTest
 "$JDK/bin/java" -cp "$task_out/spotify:$spotify_cp" org.agentos.lab.SpotifyPlaybackTest | tee "$task_out/spotify-result.txt"

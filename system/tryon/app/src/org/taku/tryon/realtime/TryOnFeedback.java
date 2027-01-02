@@ -15,8 +15,13 @@ final class TryOnFeedback {
             case "reference_import_busy" -> "An image is still being prepared. Try again in a moment.";
             case "invalid_prompt" -> "Use 2,000 characters or fewer.";
             case "busy" -> "Wait for the current preview to finish.";
-            case "missing_key" -> "Add a key for the selected model in Model & keys.";
-            case "matting_key_required" -> "Add a fal matting key in Model & keys to prepare this outfit.";
+            case "missing_key" -> "Sign in to your Taku account or add your own key in Settings.";
+            case "matting_key_required" -> "Add a fal matting key for your own API key in Settings.";
+            case "taku_not_signed_in" -> "Sign in to your Taku account or add your own API key in Settings.";
+            case "taku_insufficient_credits" -> "Your Taku Credits balance is too low. Top up or use your own API key.";
+            case "taku_daily_cap_exceeded" -> "Today’s free preview limit has been reached. Try again tomorrow.";
+            case "taku_session_busy" -> "Another live try-on session is active on your Taku account. Wait a moment.";
+            case "taku_service_unavailable" -> "Taku cloud try-on is temporarily unavailable. Try again or use your own key.";
             case "camera_permission_required" -> "Allow camera access to preview a look.";
             case "overlay_permission_required" -> "Allow Taku Try-On to display over other apps.";
             case "confirmation_required" -> "Review the selected item and tap Try on to start a new preview.";

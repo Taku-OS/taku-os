@@ -20,7 +20,7 @@ import javax.net.ssl.SSLException;
 final class CallTryOnRtcDiagnostics {
     static final long CHECKPOINT_MS = 2000;
     private static final long MAX_COUNTER = 9007199254740991L;
-    private static final long MAX_ELAPSED_MS = 60000;
+    private static final long MAX_ELAPSED_MS = 180000;
     private static final Set<String> BACKPRESSURE_SOURCES = Set.of("inbound_pending", "outbound_queue", "decoded_messages");
     private static final Map<String, String> SIGNAL_COUNTS = Map.ofEntries(
             Map.entry("ready", "signalReadyCount"), Map.entry("iceservers", "signalIceServersCount"),
@@ -202,7 +202,7 @@ final class CallTryOnRtcDiagnostics {
         values.put("remoteVideoState", value);
         metric("remoteVideoStateCode", state, 0, 255);
         metric("remoteVideoReasonCode", reason, 0, 65535);
-        metric("remoteVideoStateElapsedMs", elapsedMs, 0, 60000);
+        metric("remoteVideoStateElapsedMs", elapsedMs, 0, MAX_ELAPSED_MS);
         if (state==1 || state==2) agoraPublication("published", "video_state");
         else if (reason==5 || reason==7) agoraPublication("unpublished", "video_state");
     }
@@ -210,7 +210,7 @@ final class CallTryOnRtcDiagnostics {
         if (terminal) return;
         values.put("remoteSubscriptionPreviousState", subscriptionState(previous));
         values.put("remoteSubscriptionState", subscriptionState(state));
-        metric("remoteSubscriptionElapsedMs", elapsedMs, 0, 60000);
+        metric("remoteSubscriptionElapsedMs", elapsedMs, 0, MAX_ELAPSED_MS);
     }
     private static String subscriptionState(int state) {
         return switch (state) { case 0 -> "idle"; case 1 -> "not_subscribed"; case 2 -> "subscribing";
@@ -220,11 +220,11 @@ final class CallTryOnRtcDiagnostics {
         if (terminal) return;
         values.put("remoteFirstDecoded", true); remoteTrack();
         metric("remoteDecodedWidth", width, 1, 16384); metric("remoteDecodedHeight", height, 1, 16384);
-        metric("remoteFirstDecodedElapsedMs", elapsedMs, 0, 60000);
+        metric("remoteFirstDecodedElapsedMs", elapsedMs, 0, MAX_ELAPSED_MS);
     }
     synchronized void agoraFirstRendered(long elapsedMs) {
         if (terminal) return;
-        values.put("remoteFirstRendered", true); remoteTrack(); metric("remoteFirstRenderedElapsedMs", elapsedMs, 0, 60000);
+        values.put("remoteFirstRendered", true); remoteTrack(); metric("remoteFirstRenderedElapsedMs", elapsedMs, 0, MAX_ELAPSED_MS);
     }
     /** Raw observer entry buckets; only accepted/before-start/busy buckets establish the bound bot's video. */
     synchronized void agoraObserverFrame(String gate) {
@@ -240,13 +240,13 @@ final class CallTryOnRtcDiagnostics {
     synchronized void agoraTerminalMessage() { increment("agoraTerminalMessages"); }
     synchronized void agoraUplinkStats(long sampledAtMs, int bitrate, int sentFps, int encodedFps, int lossPct) {
         if (terminal || !sampleAllowed("agoraUplinkStatsAtMs", sampledAtMs)) return;
-        increment("agoraUplinkStatsSamples"); metric("agoraUplinkStatsAtMs", sampledAtMs, 0, 60000);
+        increment("agoraUplinkStatsSamples"); metric("agoraUplinkStatsAtMs", sampledAtMs, 0, MAX_ELAPSED_MS);
         metric("agoraSentBitrateKbps", bitrate, 0, 1000000); metric("agoraSentFps", sentFps, 0, 240);
         metric("agoraEncoderFps", encodedFps, 0, 240); metric("agoraTxPacketLossPct", lossPct, 0, 100);
     }
     synchronized void agoraDownlinkStats(long sampledAtMs, int bitrate, int decoderFps, int rendererFps, int lossPct) {
         if (terminal || !sampleAllowed("agoraDownlinkStatsAtMs", sampledAtMs)) return;
-        increment("agoraDownlinkStatsSamples"); metric("agoraDownlinkStatsAtMs", sampledAtMs, 0, 60000);
+        increment("agoraDownlinkStatsSamples"); metric("agoraDownlinkStatsAtMs", sampledAtMs, 0, MAX_ELAPSED_MS);
         metric("agoraReceivedBitrateKbps", bitrate, 0, 1000000); metric("agoraDecoderFps", decoderFps, 0, 240);
         metric("agoraRendererFps", rendererFps, 0, 240); metric("agoraRxPacketLossPct", lossPct, 0, 100);
     }
@@ -298,7 +298,7 @@ final class CallTryOnRtcDiagnostics {
         if (firstInputNs < 0) firstInputNs = capturedNs;
         lastInputNs = capturedNs;
         long span = (capturedNs - firstInputNs) / 1000000L;
-        if (span <= 60000) values.put("inputFrameSpanMs", span);
+        if (span <= MAX_ELAPSED_MS) values.put("inputFrameSpanMs", span);
     }
     synchronized void remoteFrame() { increment("remoteFrames"); }
     synchronized void remoteFrame(int width, int height, int rotation) {

@@ -3,9 +3,9 @@ package org.taku.tryon.realtime;
 
 /** One explicit action per state. Nothing here invokes the camera or a provider. */
 enum TryOnStep {
-    ACTIVE("Stop preview"), CLOSING("Stop"), EMPTY("Start 60s preview"), LOADING("Preparing image…"),
+    ACTIVE("Stop preview"), CLOSING("Stop"), EMPTY("Start 3m preview"), LOADING("Preparing image…"),
     REPLACE("Choose another image"), KEY("Add provider key"), CAMERA("Allow camera access"),
-    OVERLAY("Allow display over other apps"), START("Start 60s preview"), RETRY("Retry 60s preview");
+    OVERLAY("Allow display over other apps"), START("Start 3m preview"), RETRY("Retry 3m preview");
 
     final String button;
     TryOnStep(String button) { this.button = button; }

@@ -29,6 +29,21 @@ int main() {
  // the allocator so this observes only the real production attachment path.
  AIBinder owner;fakeCallingSid=kGateControllerSid;
  auto capability=gateCall(0,&owner);
+ // Exact Pixel broker identity receives the switch transaction and nothing else.
+ fakeUid=1000;fakeCallingSid=kPixelBrokerSid;
+ if (!std::strcmp(kAiPropertyName,"sys.taku.camera.ai")) assert(gateCall(0,&owner).status==0);
+ else { AParcel in,out;assert(transact(nullptr,5,&in,&out)==STATUS_PERMISSION_DENIED); }
+ for (int code : {1,2,3,4,6}) {
+  AParcel in,out;assert(transact(nullptr,code,&in,&out)==STATUS_PERMISSION_DENIED);
+ }
+ for (auto sid : {static_cast<const char*>(nullptr),"u:r:system_app:s0",kGateControllerSid}) {
+  fakeCallingSid=sid;AParcel in,out;assert(transact(nullptr,5,&in,&out)==STATUS_PERMISSION_DENIED);
+ }
+ fakeCallingSid=kPixelBrokerSid;
+ for (int uid : {0,2000,10001}) {
+  fakeUid=uid;AParcel in,out;assert(transact(nullptr,5,&in,&out)==STATUS_PERMISSION_DENIED);
+ }
+ fakeUid=0;fakeCallingSid=kGateControllerSid;
  auto ready=gateCall(1,&owner,0,capability.epoch,capability.serial,1,0,150000000);
  assert(ready.status==0);
  char name[]="/tmp/taku-pixel-busy-XXXXXX";int fd=mkstemp(name);unlink(name);

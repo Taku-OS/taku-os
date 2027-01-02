@@ -25,7 +25,7 @@ public final class CallTryOnDiagnosticStore {
     private static final long MAX_INTEGER = 9_007_199_254_740_991L;
     // Provider reads may construct a different Store from the Service writer in the same process.
     private static final Object FILE_LOCK = new Object();
-    private static final Set<String> PROVIDERS = values("lucy", "xmax");
+    private static final Set<String> PROVIDERS = values("lucy", "xmax", "vidu");
     private static final Set<String> ENVIRONMENTS = values("china", "global");
     private static final Set<String> MODES = values("shopping", "preview", "call", "widget");
     private static final Set<String> PHASES = values("preview", "call", "awaiting_camera", "stopping", "stopped", "unknown");
@@ -201,7 +201,7 @@ public final class CallTryOnDiagnosticStore {
                 integer(rtc, rtcInput, "remoteVideoStateCode", 0, 255);
                 integer(rtc, rtcInput, "remoteVideoReasonCode", 0, 65535);
                 for (String key : new String[]{"remoteVideoStateElapsedMs", "remoteSubscriptionElapsedMs", "remoteFirstDecodedElapsedMs",
-                        "remoteFirstRenderedElapsedMs", "agoraUplinkStatsAtMs", "agoraDownlinkStatsAtMs"}) integer(rtc, rtcInput, key, 0, 60000);
+                        "remoteFirstRenderedElapsedMs", "agoraUplinkStatsAtMs", "agoraDownlinkStatsAtMs"}) integer(rtc, rtcInput, key, 0, 180000);
                 for (String key : new String[]{"remoteDecodedWidth", "remoteDecodedHeight"}) integer(rtc, rtcInput, key, 1, 16384);
                 for (String key : new String[]{"outputWidth", "outputHeight"}) integer(rtc, rtcInput, key, 1, 16384);
                 integer(rtc, rtcInput, "outputJpegBytes", 1, 400 * 1024);
@@ -235,9 +235,9 @@ public final class CallTryOnDiagnosticStore {
                 integer(rtc, rtcInput, "referenceHeight", 0, 16384);
                 integer(rtc, rtcInput, "referenceJpegBytes", 0, 512000);
                 integer(rtc, rtcInput, "promptChars", 0, 4000);
-                integer(rtc, rtcInput, "inputFrameSpanMs", 0, 60000);
+                integer(rtc, rtcInput, "inputFrameSpanMs", 0, 180000);
                 for (String key : new String[]{"lastSignalAtMs", "mediaConnectedAtMs", "statsSampledAtMs"})
-                    integer(rtc, rtcInput, key, 0, 60000);
+                    integer(rtc, rtcInput, key, 0, 180000);
                 integer(rtc, rtcInput, "initialPayloadBytes", 0, Integer.MAX_VALUE);
                 for (String key : new String[]{"inboundRtpReportCount", "inboundVideoReportCount", "statsInspectedCount"})
                     integer(rtc, rtcInput, key, 0, 256);

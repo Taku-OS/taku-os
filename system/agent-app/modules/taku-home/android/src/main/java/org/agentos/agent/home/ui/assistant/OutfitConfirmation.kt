@@ -80,10 +80,21 @@ internal fun OutfitConfirmation(
   if (state.mode == TryOnMode.Choose) {
     OutfitPanel(outside = cancel) {
       BasicText(state.title, style = TakuTheme.type.bodyXl.copy(color = TakuTheme.colors.islandTextStrong))
-      for ((mode, text) in listOf(TryOnMode.Outfit to "An outfit", TryOnMode.Character to "A character’s costume")) {
+      for ((mode, text) in listOf(TryOnMode.Outfit to "An outfit", TryOnMode.Character to "A character’s costume",
+        TryOnMode.Meeting to "A look for a meeting or call")) {
         OutfitActions(text, { session.chooseTryOn(state.requestId, mode) })
       }
       OutfitActions("Cancel", cancel)
+    }
+    return
+  }
+  if (state.meetingBrief != null) {
+    OutfitPanel(outside = cancel) {
+      BasicText(state.title, style = TakuTheme.type.bodyXl.copy(color = TakuTheme.colors.islandTextStrong))
+      BasicText(state.meetingBrief, style = TakuTheme.type.bodyLg.copy(color = TakuTheme.colors.islandText))
+      BasicText("Try on generates an outfit image in the cloud. Charges may apply. You’ll review it before the camera turns on.",
+        style = TakuTheme.type.bodyMd.copy(color = TakuTheme.colors.islandText))
+      OutfitActions("Not now", cancel, "Try on") { session.confirmMeetingSuggestion(state.requestId) }
     }
     return
   }
@@ -155,7 +166,7 @@ internal fun OutfitConfirmation(
     Spacer(Modifier.height(TakuSpacing.md))
     if (state.mode == TryOnMode.Character) BasicText("Costume and accessories only. Keep your identity.",
       style = TakuTheme.type.bodyMd.copy(color = TakuTheme.colors.islandText))
-    BasicText("Cloud AI uses this image and your front camera video for up to 60 seconds. Charges may apply.",
+    BasicText("Cloud AI uses this image and your front camera video for up to 3 minutes. Charges may apply.",
       style = TakuTheme.type.bodyMd.copy(color = TakuTheme.colors.islandText, lineBreak = LineBreak.Heading))
     OutfitActions("Not now", cancel, "Try on") { confirm(Rect(crop)) }
   }

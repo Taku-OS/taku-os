@@ -628,8 +628,9 @@ the drawing parts of the chat's cards and the web gallery.
 
 ## Unified try-on confirmation
 
-The built-in `taku_phone.try_on` receives a semantic mode (outfit, character or choose).
-For screen clothing, target is optional. No external registration is needed.
+The built-in `taku_phone.try_on` receives a semantic mode (outfit, character, meeting or choose).
+For screen clothing, target is optional. For meeting, screen=true selects a garment from this
+invocation. Otherwise the user can provide a brief. No external registration is needed.
 The trusted broker supplies threadId and turnId to `assistant/try-on` separately from request.
 Home checks both against its active turn. INVALID_ARGUMENT rejects unsupported parameters.
 NO_FRESH_REFERENCE means that a new system invocation on a permitted image is required.

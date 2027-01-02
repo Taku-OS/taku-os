@@ -20,7 +20,7 @@ import org.json.JSONObject;
 /** Fixed X2.1 REST/COS protocol from Xmax Android SDK 1.1.0; secrets and pixels stay in memory. */
 final class XmaxSessionClient {
     static final String APP_ID = "5588dfe2e7874bd08ea28f4968ec2d40";
-    static final long SESSION_MS = 60_000L, FIRST_FRAME_MS = 30_000L;
+    static final long SESSION_MS = 180_000L, FIRST_FRAME_MS = 30_000L;
     static final int MAX_BODY = 128 * 1024;
     interface Http {
         JSONObject json(String method, String url, String key, JSONObject body, boolean cleanup) throws Failure;
@@ -100,10 +100,24 @@ final class XmaxSessionClient {
         String step = "temporary_key"; int status = 0;
         try {
             JSONObject result = http.json("POST", api + "/temporary-api-key", key,
-                    object("expireSeconds", 120, "pointsLimit", 60, "temporaryApiKeySessionLimit", 1), false);
+                    object("expireSeconds", 300, "pointsLimit", 180, "temporaryApiKeySessionLimit", 1), false);
             status = http.lastStatus();
             temporary = field(result, "temporaryApiKey"); // Capture ownership BEFORE observing cancellation.
-            ensure(); step = "session_create"; status = 0;
+            return openSessionWithCapturedTemporaryKey();
+        } catch (Failure failure) { throw failure.at(step, status); }
+        catch (Exception ignored) { throw new Failure("invalid_signal", step, "unknown", status); }
+    }
+    /** Opens an X2.1 session using a pre-minted temporary API key (for example from Taku DevKit). */
+    Session openWithTemporaryKey(String temporaryKey) throws Failure {
+        if (temporaryKey == null || temporaryKey.length() < 8 || temporaryKey.length() > 4096
+                || !temporaryKey.matches("[A-Za-z0-9_.~:/+=-]+")) throw new Failure("cloud_auth_failed");
+        ensure(); permanent = null; temporary = temporaryKey;
+        return openSessionWithCapturedTemporaryKey();
+    }
+    private Session openSessionWithCapturedTemporaryKey() throws Failure {
+        String step = "session_create"; int status = 0;
+        try {
+            ensure();
             JSONObject created = http.json("POST", realtimeApi + "/session", temporary, object("model", "x2.1"), false);
             status = http.lastStatus();
             sessionId = field(created, "sessionUid"); // Late success is still deleted by the owner cleanup.
@@ -165,7 +179,7 @@ final class XmaxSessionClient {
         // Keep the temporary credential usable until its session is confirmed closed.
         if (sessionId != null && !closeSession()) return false;
         sessionId = null;
-        if (temporary != null && !deactivateKey()) return false;
+        if (temporary != null && permanent != null && !deactivateKey()) return false;
         temporary = permanent = null;
         return true;
     }
@@ -173,11 +187,14 @@ final class XmaxSessionClient {
         String url = realtimeApi + "/session/" + encode(sessionId);
         try { return deleteSession(url, temporary); }
         catch (Failure failure) {
+            boolean expired = failure.providerHttpStatus == 401 || failure.providerHttpStatus == 403
+                    || failure.providerApiCode == 46002 || failure.providerApiCode == 46018
+                    || failure.providerApiCode == 46019;
+            if (!expired) return false;
+            // For DevKit-minted temporary keys (permanent == null), expiration means XMax already closed the session.
+            if (permanent == null) return true;
             // XMax accepts the permanent credential for the same account. It
             // remains usable if the short-lived session credential has expired.
-            if (failure.providerHttpStatus != 401 && failure.providerHttpStatus != 403
-                    && failure.providerApiCode != 46002 && failure.providerApiCode != 46018
-                    && failure.providerApiCode != 46019) return false;
             try { return deleteSession(url, permanent); }
             catch (Failure ignored) { return false; }
         }

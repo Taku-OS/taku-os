@@ -17,7 +17,7 @@ public final class OutfitGateway {
     private OutfitGateway() {}
 
     public static boolean handles(String method) {
-        return OutfitContract.STATUS.equals(method) || OutfitContract.PREPARE.equals(method)
+        return OutfitContract.PREPARE_LOOK.equals(method) || OutfitContract.STATUS.equals(method) || OutfitContract.PREPARE.equals(method)
                 || OutfitContract.CANCEL.equals(method);
     }
 
@@ -29,9 +29,15 @@ public final class OutfitGateway {
         try {
             if (arg != null && !arg.isEmpty()) return reply(false, "Unexpected argument.");
             if (status) {
-                if (extras != null && !extras.isEmpty()) return reply(false, "Unexpected status arguments.");
+                String mode = TryOnController.OUTFIT;
+                if (extras != null && !extras.isEmpty()) {
+                    if (!extras.keySet().equals(Set.of("mode")) || !(extras.get("mode") instanceof String selected)
+                            || !Set.of(TryOnController.OUTFIT, TryOnController.CHARACTER, TryOnController.MEETING).contains(selected))
+                        return reply(false, "Unexpected status arguments.");
+                    mode = selected;
+                }
                 boolean busy = CallTryOnService.busy() || ReferenceImport.writing();
-                RealtimeCallConfiguration config = TryOnController.configuration(context, TryOnController.OUTFIT);
+                RealtimeCallConfiguration config = TryOnController.configuration(context, mode);
                 boolean key = config.hasKey(context);
                 Bundle result = reply(true, busy ? TryOnFeedback.message("busy")
                         : key ? "Ready to try on this outfit." : config.missingShoppingKeyMessage());
@@ -39,11 +45,30 @@ public final class OutfitGateway {
                 result.putBoolean("setupRequired", !busy && !key);
                 return result;
             }
+            if (OutfitContract.PREPARE_LOOK.equals(method)) {
+                if (extras == null || !extras.keySet().equals(Set.of("schema", "brief", "confirmedAtElapsedMs"))
+                        || !OutfitContract.SCHEMA.equals(extras.get("schema"))
+                        || !(extras.get("confirmedAtElapsedMs") instanceof Long tap)
+                        || !(extras.get("brief") instanceof String brief) || !ScreenOutfitFeedback.unlocked(context)
+                        || CallTryOnService.busy() || ReferenceImport.writing())
+                    return reply(false, "Cannot prepare a meeting look right now.");
+                long now = SystemClock.elapsedRealtime();
+                var ticket = MeetingConsent.issue(brief, tap, now);
+                if (ticket == null) return reply(false, "Review your meeting look again.");
+                String id = ticket.id();
+                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                        () -> MeetingConsent.discard(id), ticket.deadline() - now);
+                Bundle result = reply(true, "Meeting recommendation confirmed.");
+                result.putString("ticket", id);
+                result.putLong("expiresAtElapsedMs", ticket.deadline());
+                return result;
+            }
             if (OutfitContract.CANCEL.equals(method)) {
                 if (extras == null || !extras.keySet().equals(Set.of("schema", "ticket"))
                         || !OutfitContract.SCHEMA.equals(extras.get("schema"))
                         || !(extras.get("ticket") instanceof String) || !CosplayPolicy.validTicket(extras.getString("ticket")))
                     return reply(false, "Invalid cancellation.");
+                MeetingConsent.discard(extras.getString("ticket"));
                 CosplayRequestStore.discardOutfit(extras.getString("ticket"));
                 return reply(true, "Pending outfit preview cancelled.");
             }

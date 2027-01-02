@@ -42,6 +42,7 @@ final class ShoppingPreviewChrome {
     final TextView statusChip;
     final ImageButton minimize, shoppingClose, fullscreen;
     final Button compare;
+    Button applyCall;
     final View compactClose, resizeTarget;
     private boolean character, full, showingResult, comparing, screenOutfit;
 
@@ -208,6 +209,22 @@ final class ShoppingPreviewChrome {
 
     /** The same three actions are right aligned when floating. In full screen the
      * two remaining controls sit on either side of the centered timer. */
+    Button callAction(Runnable action) {
+        applyCall = new Button(context);
+        applyCall.setAllCaps(false);
+        applyCall.setText("Apply to call");
+        applyCall.setFilterTouchesWhenObscured(true);
+        applyCall.setSingleLine(true);
+        applyCall.setPadding(dp(8), 0, dp(8), 0);
+        applyCall.setBackground(TakuShapes.fill(context, COLORS.labelsPrimary, TakuRadius.FULL));
+        TakuTheme.text(applyCall, TakuText.LABEL_14, COLORS.backgroundsCanvas);
+        applyCall.setVisibility(View.GONE);
+        applyCall.setOnClickListener(view -> {
+            if (showingResult && !comparing && view.isShown() && view.isEnabled()) action.run();
+        });
+        return applyCall;
+    }
+
     private void layoutOutfit(ShoppingIslandGeometry.Layout layout) {
         int width = layout.window().width(), top = layout.headerContentTop();
         int hit = dp(TakuSize.TOUCH_TARGET), edge = dp(12);
@@ -218,12 +235,16 @@ final class ShoppingPreviewChrome {
         toolbarSpace.setVisibility(full ? View.VISIBLE : View.GONE);
         place(toolbar, full ? width - 2 * edge : 2 * hit, hit, full ? edge : width - 2 * hit, top);
         int chipHeight = dp(full ? 32 : 24);
+        int callHeight = applyCall == null ? 0 : dp(48);
+        if (applyCall != null) {
+            place(applyCall, Math.max(1, width - edge * 2), dp(40), edge, layout.footerTop() - callHeight);
+        }
         if (full) {
             statusChip.setMaxWidth(Math.max(1, width - 2 * (edge + hit)));
             place(statusChip, -2, chipHeight, 0, top + (hit - chipHeight) / 2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         } else {
             statusChip.setMaxWidth(Math.max(1, width - 2 * edge));
-            place(statusChip, -2, chipHeight, edge, layout.video().bottom() - edge - chipHeight);
+            place(statusChip, -2, chipHeight, edge, layout.video().bottom() - edge - chipHeight - callHeight);
         }
         compare.setMaxWidth(Math.max(1, width - dp(8)));
         place(compare, -2, dp(ShoppingPreviewLayout.COMPARE_DP), 0, layout.footerTop(), Gravity.TOP | Gravity.CENTER_HORIZONTAL);
@@ -265,13 +286,14 @@ final class ShoppingPreviewChrome {
 
     /** The timer follows the service snapshot. Only the decoder can promote a camera frame to Live. */
     void state(boolean cameraReady, boolean result, boolean original, long seconds) {
+        if (applyCall != null) applyCall.setVisibility(result && !original ? View.VISIBLE : View.GONE);
         if (result != showingResult || comparing != original) {
             showingResult = result;
             statusChip.setCompoundDrawablesRelative(result && !original ? liveDot : null, null, null, null);
             compare.setVisibility((full || screenOutfit) && result ? View.VISIBLE : View.GONE);
         }
         String label = !cameraReady ? "Opening camera" : !result ? "Connecting"
-                : (original ? "Original" : "Live") + " · " + (screenOutfit ? ShoppingPreviewLayout.countdown(seconds) : seconds + "s");
+                : (original ? "Original" : applyCall != null ? "Private" : "Live") + " · " + (screenOutfit ? ShoppingPreviewLayout.countdown(seconds) : seconds + "s");
         if (!TextUtils.equals(statusChip.getText(), label)) statusChip.setText(label);
         if (comparing != original) {
             comparing = original;

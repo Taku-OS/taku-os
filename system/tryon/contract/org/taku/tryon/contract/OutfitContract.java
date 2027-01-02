@@ -11,6 +11,8 @@ public final class OutfitContract {
     public static final long CONFIRMATION_TTL_MS = 120_000L;
     public static final String STATUS = "outfitStatus";
     public static final String PREPARE = "prepareOutfit";
+    public static final String PREPARE_LOOK = "prepareMeetingSuggestion";
+    public static final String EXTRA_LOOK = "org.taku.tryon.SUGGESTION_TICKET";
     public static final String CANCEL = "cancelOutfit";
     public static final String COMMAND = "outfit_current_screen_v1";
     public static final String CHARACTER_COMMAND = "character_current_screen_v1";

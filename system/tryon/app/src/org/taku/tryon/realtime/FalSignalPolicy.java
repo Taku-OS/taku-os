@@ -12,7 +12,7 @@ import java.util.Map;
 final class FalSignalPolicy {
     static final int MAX_JPEG = 400 * 1024, MAX_WIDTH = 720, MAX_HEIGHT = 960;
     static final int MAX_SOURCE_EDGE = 1280, MAX_SOURCE_PIXELS = 1280 * 960;
-    static final long FIRST_FRAME_MS = 30000, SESSION_MS = 60000;
+    static final long FIRST_FRAME_MS = 30000, SESSION_MS = 180000;
     private FalSignalPolicy() {}
     static URI signalUri(String jwt) {
         return signalUri(jwt, FalRealtimeProfile.LEGACY_VTON);

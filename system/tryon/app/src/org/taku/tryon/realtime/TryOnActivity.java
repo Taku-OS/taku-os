@@ -24,9 +24,9 @@ import android.view.inputmethod.EditorInfo;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import java.util.ArrayList;
 import java.util.List;
 import org.agentos.design.*;
+import org.taku.tryon.contract.OutfitContract;
 import org.taku.tryon.data.FalKeyStore;
 import org.taku.tryon.ui.Ui;
 
@@ -34,6 +34,7 @@ import static org.agentos.design.TakuButtonHierarchy.*;
 import static org.agentos.design.TakuListRowType.*;
 import static org.taku.tryon.realtime.TryOnController.CHARACTER;
 import static org.taku.tryon.realtime.TryOnController.OUTFIT;
+import static org.taku.tryon.realtime.TryOnController.MEETING;
 
 /** The visible start boundary. Editing, authorizing and selecting a model never start a session. */
 public class TryOnActivity extends Activity {
@@ -45,18 +46,24 @@ public class TryOnActivity extends Activity {
     private ScrollView scroll;
     private TakuHeader header;
     private TryOnDialogs dialogs;
-    private TakuShownMenu menu;
     private LinearLayout controls;
-    private TextView outfit, character, detail;
+    private TextView outfit, character, meeting, detail, referenceTitle;
+    private TakuButton alternative;
+    private android.widget.ImageView suggested;
+    private MeetingSuggestion suggestion;
+    private MeetingConsent.Ticket confirmedSuggestion;
+    private boolean resumed;
+    private LinearLayout preferences;
+    private boolean settingsOpen;
     private ReferenceTile tile;
     private TakuTextField prompt;
     private TakuButton change, primary;
     private TakuStatusIndicator indicator;
-    private TakuListGroup models, voice;
-    private TakuListRow provider, region, key, matting, camera, overlay, notifications;
+    private TakuListGroup models;
+    private TakuListRow sourceRow, provider, region, key, matting, camera, overlay, notifications;
     private String mode = OUTFIT, reference = "";
     private long expires, referenceGeneration, revision = -1;
-    private boolean expired, syncing, showRegion, pendingAction;
+    private boolean expired, syncing, showRegion, pendingAction, takuSignedIn;
     private RealtimeCallConfiguration config;
     private CallTryOnService.Snapshot snapshot;
     private boolean busy;
@@ -102,9 +109,10 @@ public class TryOnActivity extends Activity {
             return WindowInsets.CONSUMED;
         });
         header = new TakuHeader(this);
-        header.setTitle("AI try-on");
+        suggestion = new MeetingSuggestion(this, this::render, this::toast);
+        header.setTitle("Taku Try-On");
         header.setAction(false, TakuIcon.ARROW_LEFT, "Back", v -> finish());
-        header.setAction(true, TakuIcon.MORE, "More options", this::more);
+        header.setAction(true, TakuIcon.SETTINGS, "Settings", v -> toggleSettings());
         ui.add(root, header, 0);
 
         scroll = new ScrollView(this);
@@ -116,7 +124,10 @@ public class TryOnActivity extends Activity {
         page.setFocusableInTouchMode(true);
         scroll.addView(page);
         buildEditor(page);
-        buildSettings(page);
+        preferences = ui.column();
+        ui.add(page, preferences, 0);
+        buildSettings(preferences);
+        preferences.setVisibility(View.GONE);
         setContentView(root);
         page.requestFocus();
         render();
@@ -133,12 +144,15 @@ public class TryOnActivity extends Activity {
         character = tab("Character", CHARACTER);
         ui.flex(tabs, outfit, 0);
         ui.flex(tabs, character, 4);
+        meeting = tab("Meeting", MEETING);
+        ui.flex(tabs, meeting, 4);
         ui.add(editor, tabs, 0);
 
         LinearLayout imageHeader = ui.row();
         imageHeader.setPadding(inset, 0, 0, 0);
         imageHeader.setMinimumHeight(ui.dp(52));
-        ui.flex(imageHeader, ui.text("Reference image", TakuText.LABEL_16, ui.colors.labelsPrimary), 0);
+        referenceTitle = ui.text("Reference image", TakuText.LABEL_16, ui.colors.labelsPrimary);
+        ui.flex(imageHeader, referenceTitle, 0);
         change = ui.button("Change", TERTIARY, this::pick);
         change.setIcon(TakuIcon.PHOTOS);
         change.setSize(TakuButtonSize.COMPACT);
@@ -147,6 +161,10 @@ public class TryOnActivity extends Activity {
         tile = new ReferenceTile(this, ui, this::pick, this::render);
         int height = Math.min(ui.dp(248), Math.max(ui.dp(172), getResources().getDisplayMetrics().heightPixels / 4));
         editor.addView(tile, new LinearLayout.LayoutParams(-1, height));
+        suggested = new android.widget.ImageView(this);
+        suggested.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+        suggested.setContentDescription("Suggested outfit. Review before trying it on.");
+        editor.addView(suggested, new LinearLayout.LayoutParams(-1, height));
         prompt = new TakuTextField(this);
         prompt.editText.setFilters(new InputFilter[]{new InputFilter.LengthFilter(2000)});
         prompt.editText.setImeOptions(EditorInfo.IME_ACTION_DONE);
@@ -194,7 +212,10 @@ public class TryOnActivity extends Activity {
             else ui.flex(controls, button, gap);
         }
         ui.add(editor, controls, 12);
-        primary = ui.button("", ATTENTION, this::act);
+        alternative = ui.button("Change outfit", SECONDARY, this::anotherLook);
+        ui.add(editor, alternative, 12);
+        primary = ui.button("", PRIMARY, this::reviewOrAct);
+        primary.setFilterTouchesWhenObscured(true);
         primary.setSize(TakuButtonSize.COMFORTABLE);
         ui.add(editor, primary, 12);
     }
@@ -205,9 +226,15 @@ public class TryOnActivity extends Activity {
         tab.setFocusable(true);
         tab.setMinimumHeight(ui.dp(40));
         tab.setOnClickListener(v -> {
-            if (value.equals(mode)) return;
+            if (value.equals(mode) || busy || suggestion.loading()) return;
+            suggestion.close();
             Bundle change = new Bundle();
             change.putString("mode", value);
+            if (MEETING.equals(value) || MEETING.equals(mode)) {
+                change.putString("referenceUri", "");
+                change.putString("prompt", "");
+                change.putLong("referenceExpires", 0);
+            }
             result(TryOnController.draft(this, change));
         });
         return tab;
@@ -222,17 +249,18 @@ public class TryOnActivity extends Activity {
     }
 
     private void buildSettings(LinearLayout page) {
+        sourceRow = ui.item("Connection", NAV, () -> dialogs.chooseSource(mode));
         provider = ui.item("Model provider", NAV, () -> dialogs.choose(mode, false));
-        region = ui.item("XMax region", NAV, () -> dialogs.choose(mode, true));
-        key = ui.item("Provider key", NAV, this::providerKey);
+        region = ui.item("Provider region", NAV, () -> dialogs.choose(mode, true));
+        key = ui.item("Own API key", NAV, () -> dialogs.key(config.providerId(), config.hasOwnKey(this)));
         matting = ui.item("fal matting key", NAV, () ->
                 dialogs.key("matting", FalKeyStore.forMatting(this).hasKey()));
-        models = ui.group(page, "Model & keys", provider, key, matting);
+        models = ui.group(page, "Model & keys", sourceRow, provider, key, matting);
 
         TakuListRow language = ui.item("Assistant voice language", EXTERNAL, () ->
                 launch(new Intent().setComponent(new ComponentName(CosplayContract.SPEECH_SETTINGS_PACKAGE,
                         CosplayContract.SPEECH_SETTINGS_ACTIVITY)), "Install Taku Audio to change the Assistant language."));
-        voice = ui.group(page, "Assistant", language);
+        ui.group(page, "Assistant", language);
 
         camera = ui.item("Camera access", NAV, () -> permission(Manifest.permission.CAMERA, CAMERA));
         overlay = ui.item("Display over other apps", NAV, this::openOverlay);
@@ -240,16 +268,18 @@ public class TryOnActivity extends Activity {
         ui.group(page, "System", camera, overlay, notifications, ui.item("Video diagnostics", NAV, dialogs::diagnostics));
     }
 
-    private void providerKey() { dialogs.key(config.providerId(), config.hasKey(this)); }
+    private void providerKey() {
+        if (config.supportsTakuAccount() && config.source == RealtimeCallConfiguration.Source.TAKU && !takuSignedIn) {
+            dialogs.connectChoice(mode);
+        } else {
+            dialogs.key(config.providerId(), config.hasOwnKey(this));
+        }
+    }
 
-    private void more(View anchor) {
-        List<TakuMenuAction> actions = new ArrayList<>();
-        actions.add(new TakuMenuAction("Model & keys", TakuIcon.LOCK, false, () -> jump(models)));
-        actions.add(new TakuMenuAction("Voice requests", TakuIcon.MIC, false, () -> jump(voice)));
-        actions.add(new TakuMenuAction("Diagnostics", TakuIcon.SETTINGS, false, dialogs::diagnostics));
-        if (!busy && !reference.isEmpty()) actions.add(new TakuMenuAction("Remove image", TakuIcon.TRASH, true,
-                () -> updateImage("")));
-        menu = TakuPopupMenu.show(anchor, actions);
+    private void toggleSettings() {
+        settingsOpen = !settingsOpen;
+        preferences.setVisibility(settingsOpen ? View.VISIBLE : View.GONE);
+        if (settingsOpen) scroll.post(() -> jump(preferences)); else scroll.smoothScrollTo(0, 0);
     }
 
     private void jump(View target) {
@@ -259,20 +289,36 @@ public class TryOnActivity extends Activity {
     }
 
     private void renderSettings(boolean cameraAllowed, boolean overlayAllowed, boolean hasKey) {
-        boolean xmax = "xmax".equals(config.providerId());
-        if (xmax != showRegion) {
+        boolean useTaku = config.effectiveSource(this) == RealtimeCallConfiguration.Source.TAKU;
+        boolean takuXmax = config.provider == RealtimeCallConfiguration.Provider.XMAX && useTaku;
+        boolean regional = !"lucy".equals(config.providerId()) && !takuXmax;
+        if (regional != showRegion) {
             models.removeAllRows();
+            models.addRow(sourceRow);
             models.addRow(provider);
-            if (xmax) models.addRow(region);
+            if (regional) models.addRow(region);
             models.addRow(key);
             models.addRow(matting);
-            showRegion = xmax;
+            showRegion = regional;
         }
-        provider.setValue(xmax ? "XMax" : "Lucy");
+        String sourceLabel;
+        if (!config.supportsTakuAccount()) {
+            sourceLabel = "Own API key only";
+        } else if (config.source == RealtimeCallConfiguration.Source.BYOK) {
+            sourceLabel = "My own API key";
+        } else if (takuSignedIn) {
+            sourceLabel = "Taku account (Signed in)";
+        } else if (!useTaku) {
+            sourceLabel = "Own API key (Signed out)";
+        } else {
+            sourceLabel = "Taku account (Sign in)";
+        }
+        sourceRow.setValue(sourceLabel);
+        provider.setValue(config.displayName());
         region.setValue("china".equals(config.environment) ? "China" : "Global");
-        key.setValue(hasKey ? "Saved" : "Add key");
-        matting.setValue(FalKeyStore.forMatting(this).hasKey() ? "Saved" : "Add key");
-        for (TakuListRow row : List.of(provider, region, key, matting)) row.setEnabled(!busy);
+        key.setValue(config.hasOwnKey(this) ? "Saved" : "Add key");
+        matting.setValue(useTaku && takuSignedIn ? "Taku account" : (FalKeyStore.forMatting(this).hasKey() ? "Saved" : "Add key"));
+        for (TakuListRow row : List.of(sourceRow, provider, region, key, matting)) row.setEnabled(!busy);
         camera.setValue(cameraAllowed ? "Allowed" : "Allow");
         overlay.setValue(overlayAllowed ? "Allowed" : "Allow");
         notifications.setValue(granted(Manifest.permission.POST_NOTIFICATIONS) ? "Allowed" : "Allow");
@@ -297,6 +343,7 @@ public class TryOnActivity extends Activity {
         boolean reload = revision < 0 || !uri.equals(reference) || expires != nextExpiry
                 || referenceGeneration != nextGeneration || expired != isExpired()
                 || (!nextMode.equals(mode) && uri.isEmpty());
+        if (reload || !text.contentEquals(prompt.editText.getText())) suggestion.close();
         reference = uri;
         referenceGeneration = nextGeneration;
         mode = nextMode;
@@ -317,6 +364,7 @@ public class TryOnActivity extends Activity {
         busy = CallTryOnService.busy();
         syncDraft();
         config = TryOnController.configuration(this, mode);
+        takuSignedIn = TryOnDevkitClient.isSignedIn(this);
         boolean hasKey = config.hasKey(this);
         boolean cameraAllowed = granted(Manifest.permission.CAMERA);
         boolean overlayAllowed = TryOnController.overlayAllowed(this);
@@ -326,32 +374,108 @@ public class TryOnActivity extends Activity {
                 hasKey, cameraAllowed, overlayAllowed, retry);
         select(outfit, OUTFIT.equals(mode));
         select(character, CHARACTER.equals(mode));
+        select(meeting, MEETING.equals(mode));
         change.setVisibility(reference.isEmpty() ? View.INVISIBLE : View.VISIBLE);
         change.setEnabled(!busy);
         tile.setEnabled(!busy);
         prompt.setEnabled(!busy);
         renderSettings(cameraAllowed, overlayAllowed, hasKey);
         renderAction();
+        renderMeeting(hasKey, cameraAllowed, overlayAllowed);
+    }
+
+    private void renderMeeting(boolean hasKey, boolean cameraAllowed, boolean overlayAllowed) {
+        boolean meetingMode = MEETING.equals(mode);
+        boolean generating = suggestion.loading();
+        boolean ready = suggestion.image() != null;
+        boolean recommend = meetingMode && reference.isEmpty() && !busy;
+        suggested.setImageBitmap(suggestion.image());
+        suggested.setVisibility(ready ? View.VISIBLE : View.GONE);
+        referenceTitle.setText(recommend ? (ready ? "Suggested outfit" : "Your meeting look") : "Reference image");
+        tile.setVisibility(ready || recommend ? View.GONE : View.VISIBLE);
+        tile.setEnabled(!busy && !generating);
+        alternative.setVisibility(meetingMode && !busy && (ready || !reference.isEmpty()) ? View.VISIBLE : View.GONE);
+        alternative.setText(ready ? "Change outfit" : "Suggest another look");
+        change.setText(recommend && !ready ? "Use a photo" : "Change");
+        change.setEnabled(!busy && !generating);
+        if (recommend) change.setVisibility(View.VISIBLE);
+        if (!meetingMode) return;
+        prompt.editText.setHint("Who are you meeting? How would you like to look?");
+        prompt.setEnabled(!busy && !generating && !ready);
+        if (!recommend) return;
+        primary.setEnabled(true);
+        primary.setHierarchy(PRIMARY);
+        if (generating) {
+            primary.setText("Cancel");
+            status(TakuStatusTone.IDLE, "Creating your outfit…", "Your camera is off.");
+            return;
+        }
+        boolean needsGenAuth = !ready && !MeetingSuggestion.canGenerate(this);
+        boolean canSignIn = config.supportsTakuAccount() && config.source == RealtimeCallConfiguration.Source.TAKU && !takuSignedIn;
+        primary.setText(needsGenAuth ? (canSignIn ? "Sign in or add fal key" : "Add fal key")
+                : !hasKey ? (canSignIn ? "Sign in or add key" : "Add provider key")
+                : !cameraAllowed ? "Allow camera access" : !overlayAllowed ? "Allow display over other apps" : "Try on");
+        status(TakuStatusTone.IDLE, ready ? "Review your outfit" : "Private meeting look",
+                ready ? "Try on starts a private camera preview. Charges may apply. Apply separately to share it."
+                    : "Choose your own photo or tap Try on to generate an outfit from your request. Image generation may cost extra. Your camera stays off until you review the outfit.");
+    }
+
+    private void anotherLook() {
+        if (busy || !MEETING.equals(mode)) return;
+        suggestion.close();
+        updateImage("");
+    }
+
+    private void reviewOrAct() {
+        if (!hasWindowFocus() || isFinishing() || !ScreenOutfitFeedback.unlocked(this)) return;
+        if (busy || !MEETING.equals(mode) || !reference.isEmpty()) { act(); return; }
+        if (suggestion.loading()) { suggestion.close(); render(); return; }
+        if (stale()) { render(); return; }
+        if (suggestion.image() == null && !MeetingSuggestion.canGenerate(this)) {
+            if (!takuSignedIn && config.source == RealtimeCallConfiguration.Source.TAKU) dialogs.connectChoice(MEETING, true);
+            else dialogs.key("lucy", false);
+            return;
+        }
+        if (!config.hasKey(this)) { providerKey(); return; }
+        if (!granted(Manifest.permission.CAMERA)) { permission(Manifest.permission.CAMERA, CAMERA); return; }
+        if (!TryOnController.overlayAllowed(this)) { openOverlay(); return; }
+        if (suggestion.image() == null) {
+            String brief = prompt.editText.getText().toString().trim();
+            if (brief.length() > 900) { toast("Shorten the meeting description to 900 characters."); return; }
+            suggestion.generate(brief);
+        } else {
+            byte[] confirmed = suggestion.confirmedImage();
+            if (confirmed == null) { suggestion.close(); render(); return; }
+            Bundle outcome = TryOnController.startScreenOutfit(this, confirmed, suggestion.deadline(), MEETING);
+            if (outcome.getBoolean("ok")) suggestion.close();
+            result(outcome);
+        }
     }
 
     private void renderAction() {
-        String name = "xmax".equals(config.providerId()) ? "XMax" : "Lucy";
+        String name = config.displayName();
         controls.setVisibility(step == TryOnStep.ACTIVE && !"closed".equals(snapshot.presentation)
                 ? View.VISIBLE : View.GONE);
         primary.setEnabled(step != TryOnStep.LOADING && step != TryOnStep.EMPTY);
-        primary.setText(step.button);
+        boolean canSignIn = config.supportsTakuAccount() && config.source == RealtimeCallConfiguration.Source.TAKU && !takuSignedIn;
+        primary.setText(step == TryOnStep.START || step == TryOnStep.RETRY ? "Try on"
+                : (step == TryOnStep.KEY && canSignIn) ? "Sign in or add key" : step.button);
         primary.setHierarchy(switch (step) {
             case ACTIVE, CLOSING -> TakuButtonHierarchy.DESTRUCTIVE;
-            case START, RETRY -> ATTENTION;
+            case START, RETRY -> PRIMARY;
             default -> PRIMARY;
         });
         switch (step) {
             case EMPTY -> status(TakuStatusTone.IDLE, "No reference selected", config.hasKey(this)
-                    ? "Choose a photo to set up your preview." : "Choose a photo and add your " + name + " key below.");
+                    ? "Choose a photo to set up your preview."
+                    : canSignIn ? "Choose a photo, then sign in to Taku or add your own " + name + " key."
+                    : "Choose a photo and add your " + name + " key below.");
             case LOADING -> status(TakuStatusTone.IDLE, "Checking image", "Your camera is still off.");
             case REPLACE -> status(TakuStatusTone.ERROR, expired ? "Reference expired" : "Image unavailable",
                     "Choose a new reference to continue.");
-            case KEY -> status(TakuStatusTone.IDLE, name + " key needed", "Your key is encrypted on this device.");
+            case KEY -> status(TakuStatusTone.IDLE, canSignIn ? "Sign in or add " + name + " key" : name + " key needed",
+                    canSignIn ? "Sign in to your Taku account to use " + name + " directly, or enter your own API key."
+                    : "Your key is encrypted on this device.");
             case CAMERA -> status(TakuStatusTone.IDLE, "Camera access needed",
                     "Use your front camera to see the look on you.");
             case OVERLAY -> status(TakuStatusTone.IDLE, "Preview permission needed",
@@ -427,6 +551,7 @@ public class TryOnActivity extends Activity {
     }
 
     private void updateImage(String uri) {
+        suggestion.close();
         Bundle edit = new Bundle();
         edit.putString("referenceUri", uri);
         edit.putLong("referenceExpires", 0);
@@ -485,23 +610,52 @@ public class TryOnActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (ui == null) return;
+        resumed = true;
         TryOnController.visible(true);
         render();
         main.postDelayed(refresh, 500);
         if (pendingAction) handleAction(getIntent());
+        generateConfirmedSuggestion();
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused && resumed) {
+            if (pendingAction) handleAction(getIntent());
+            generateConfirmedSuggestion();
+        }
+    }
+
+    // Consume the Home tap once. Leaving for any setup prompt requires another explicit tap.
+    private void generateConfirmedSuggestion() {
+        if (confirmedSuggestion == null || !resumed || !hasWindowFocus()) return;
+        var ticket = confirmedSuggestion;
+        confirmedSuggestion = null;
+        if (stale() || busy || !MEETING.equals(mode) || !reference.isEmpty()
+                || !ticket.brief().contentEquals(prompt.editText.getText()) || !ScreenOutfitFeedback.unlocked(this)
+                || SystemClock.elapsedRealtime() >= ticket.deadline() || !MeetingSuggestion.canGenerate(this)
+                || !config.hasKey(this) || !granted(Manifest.permission.CAMERA)
+                || !TryOnController.overlayAllowed(this)) return;
+        suggestion.generate(ticket.brief());
     }
 
     @Override protected void onPause() {
+        resumed = false;
+        confirmedSuggestion = null;
         if (ui != null) {
+            if (!ScreenOutfitFeedback.unlocked(this)) {
+                suggested.setImageDrawable(null);
+                suggestion.close();
+            } else suggestion.cancelPending();
             TryOnController.visible(false);
             main.removeCallbacks(refresh);
-            if (menu != null) menu.dismiss();
         }
         super.onPause();
     }
 
     @Override protected void onDestroy() {
         main.removeCallbacksAndMessages(null);
+        if (suggestion != null) suggestion.close();
         if (tile != null) tile.release();
         if (dialogs != null) dialogs.dismiss();
         super.onDestroy();
@@ -517,21 +671,50 @@ public class TryOnActivity extends Activity {
 
     private void handleAction(Intent intent) {
         pendingAction = false;
+        confirmedSuggestion = null;
         if (intent == null) return;
         String reviewMode = intent.getStringExtra("reviewMode");
-        if (OUTFIT.equals(reviewMode) || CHARACTER.equals(reviewMode)) {
+        if (intent.hasExtra(OutfitContract.EXTRA_LOOK)) {
+            String id = intent.getStringExtra(OutfitContract.EXTRA_LOOK);
+            intent.removeExtra(OutfitContract.EXTRA_LOOK);
+            confirmedSuggestion = MeetingConsent.consume(id, SystemClock.elapsedRealtime());
+            if (confirmedSuggestion == null || !ScreenOutfitFeedback.unlocked(this)) {
+                confirmedSuggestion = null;
+                toast("That suggestion expired. Ask Taku again.");
+                return;
+            }
+            reviewMode = MEETING;
+        }
+        if (OUTFIT.equals(reviewMode) || CHARACTER.equals(reviewMode) || MEETING.equals(reviewMode)) {
+            suggestion.close();
             Bundle change = new Bundle();
             change.putString("mode", reviewMode);
-            result(TryOnController.draft(this, change));
+            change.putString("referenceUri", "");
+            change.putLong("referenceExpires", 0);
+            change.putString("prompt", confirmedSuggestion == null ? "" : confirmedSuggestion.brief());
+            Bundle saved = TryOnController.draft(this, change);
+            if (!saved.getBoolean("ok")) confirmedSuggestion = null;
+            result(saved);
+            if (settingsOpen) toggleSettings();
+            scroll.scrollTo(0, 0);
+            generateConfirmedSuggestion();
             return;
         }
         if (OUTFIT_SETTINGS.equals(intent.getAction())) {
             scroll.post(() -> {
                 if (isFinishing() || isDestroyed()) return;
-                jump(models);
-                // The saved editor draft might be a character. Never rewrite it to open Outfit settings.
-                RealtimeCallConfiguration outfit = TryOnController.configuration(this, OUTFIT);
-                if (!busy && !outfit.hasKey(this)) dialogs.key(outfit.providerId(), false);
+                if (!settingsOpen) toggleSettings();
+                // Opening the missing provider must not overwrite a saved editor draft.
+                String requested = intent.getStringExtra("settingsMode");
+                String selected = CHARACTER.equals(requested) || MEETING.equals(requested) ? requested : OUTFIT;
+                RealtimeCallConfiguration model = TryOnController.configuration(this, selected);
+                if (!busy && !model.hasKey(this)) {
+                    if (model.supportsTakuAccount() && model.source == RealtimeCallConfiguration.Source.TAKU && !takuSignedIn) {
+                        dialogs.connectChoice(selected);
+                    } else {
+                        dialogs.key(model.providerId(), model.hasOwnKey(this));
+                    }
+                }
             });
         } else if (this instanceof TryOnRetryActivity && "retry".equals(intent.getAction())) {
             result(TryOnController.retry(this));

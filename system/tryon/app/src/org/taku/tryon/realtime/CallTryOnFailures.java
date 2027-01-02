@@ -71,7 +71,16 @@ final class CallTryOnFailures {
         return "XMax could not receive the outfit image. Check connection diagnostics before retrying.";
     }
     static String cloud(String code) {
-        if (normalCloudEnd(code)) return "The 60-second preview ended. Camera is off.";
+        if (normalCloudEnd(code)) return "The 3-minute preview ended. Camera is off.";
+        if ("taku_not_signed_in".equals(code)) return "Sign in to your Taku account, or add your own API key in Settings.";
+        if ("taku_insufficient_credits".equals(code)) return "Your Taku Credits balance is too low. Top up your account or switch to your own API key in Settings.";
+        if ("taku_daily_cap_exceeded".equals(code)) return "Today’s free preview limit has been reached. Try again tomorrow or switch provider.";
+        if ("taku_session_busy".equals(code)) return "Another live try-on session is active on your Taku account. Wait a moment and try again.";
+        if ("taku_service_unavailable".equals(code)) return "Taku cloud try-on is temporarily unavailable. Try again later or use your own API key.";
+        if ("vidu_credits_insufficient".equals(code)) return "Your Vidu account has insufficient credits. Top up your Vidu balance or switch provider.";
+        if ("vidu_session_busy".equals(code)) return "Vidu is busy or has reached its concurrent session limit. Wait a moment and try again.";
+        if ("vidu_agora_unavailable".equals(code)) return "Vidu live video transport is unavailable on this device. Try again or switch provider.";
+        if ("vidu_render_timeout".equals(code)) return "Vidu did not finish rendering in time. Try again later.";
         if ("lucy_session_busy".equals(code)) return "Another Lucy session is still closing or your account has reached its session limit. Wait a moment, then start again manually.";
         if ("cloud_auth_failed".equals(code)) return "Cloud try-on authorization failed. Disconnected.";
         if ("model_control_rejected".equals(code)) return "The model rejected this outfit description or reference image. Adjust it and try again.";
@@ -108,6 +117,9 @@ final class CallTryOnFailures {
             case "handoff_wait_timeout": case "camera_stalled": case "camera_stopped":
             case "missing_key": case "token_auth_failed": case "token_invalid_response": case "token_cancelled":
             case "token_http_failed": case "token_network_failed": case "session_limit": case "lucy_session_busy": case "cloud_auth_failed":
+            case "taku_not_signed_in": case "taku_insufficient_credits": case "taku_daily_cap_exceeded":
+            case "taku_session_busy": case "taku_service_unavailable":
+            case "vidu_credits_insufficient": case "vidu_session_busy": case "vidu_agora_unavailable": case "vidu_render_timeout":
             case "model_control_rejected": case "first_frame_timeout": case "return_frame_failed": case "input_frame_failed":
             case "invalid_signal": case "invalid_request": case "fal_endpoint_error": case "model_reported_error":
             case "peer_failed": case "peer_negotiation_failed": case "signal_backpressure": return code;

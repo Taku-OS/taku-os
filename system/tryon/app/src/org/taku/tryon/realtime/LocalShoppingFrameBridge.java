@@ -34,7 +34,7 @@ final class LocalShoppingFrameBridge implements TryOnFrameBridge {
     }
 
     @Override public synchronized String start(long durationMs) throws CallTryOnBridge.Failure {
-        if (durationMs < 1 || durationMs > 60_000 || active) throw new CallTryOnBridge.Failure("bridge_invalid_duration");
+        if (durationMs < 1 || durationMs > 180_000 || active) throw new CallTryOnBridge.Failure("bridge_invalid_duration");
         generation = GENERATIONS.incrementAndGet(); startedAt = clock.getAsLong();
         expiresAt = startedAt + durationMs; lastReturnSequence = 0; active = true;
         try { source.begin(generation); }

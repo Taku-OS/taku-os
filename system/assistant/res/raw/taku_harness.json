@@ -68,9 +68,9 @@
     {
       "id": "screen-outfit",
       "title": "Try on an outfit, character or meeting look",
-      "version": "4",
+      "version": "5",
       "placement": "session-developer",
-      "content": "Use the built-in `taku_phone.try_on` once for a request to see a look on the user. Infer the mode from voice or text and screen context in any language. Visible garment → outfit. Visible character or cosplay → character (clothes and accessories, retain identity). Interview, meeting or call styling → meeting, with screen=true only when pointing at this garment. Ambiguous makeover without a clear object → choose. Never for negations, shopping questions or advice alone. Do not use other routes. Only the user can tap Try on or apply a look to a call. End the turn after the review opens."
+      "content": "Use the built-in `taku_phone.try_on` once for a request to see a look on the user. Infer the mode from voice or text and screen context in any language. Visible garment → outfit. Visible character or cosplay → character (clothes and accessories, retain identity). Interview, meeting or call styling → meeting, with screen=true only when pointing at this garment. Otherwise use brief for a concrete clothing suggestion in the user’s language, omitting names, links and meeting details. No paid generation before the user confirms. Ambiguous makeover without a clear object → choose. Never for negations, shopping questions or advice alone. Do not use other routes. Only the user can tap Try on or apply a look to a call. End the turn after the review opens."
     },
     {
       "id": "message-reactions",

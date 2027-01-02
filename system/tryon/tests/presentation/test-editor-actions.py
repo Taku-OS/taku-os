@@ -92,6 +92,8 @@ public final class TryOnActivity {
     private String mode = OUTFIT, reference = "";
     private long expires, referenceGeneration, revision = -1;
     private boolean expired, syncing;
+    private static class Suggestion { int resets; void close() { resets++; } }
+    private final Suggestion suggestion = new Suggestion();
     private final Tile tile = new Tile();
     private final Prompt prompt = new Prompt();
 
@@ -166,6 +168,7 @@ public final class TryOnActivity {
         TryOnController.stored = new Bundle(4, OUTFIT, IMPORTED, "final prompt");
         page.render();
         check(page.tile.loads == 2 && page.step == TryOnStep.START, "editing only the prompt keeps the loaded image");
+        check(page.suggestion.resets >= 3, "changing image or briefing invalidates an old recommendation");
         TryOnController.previous = new Request(OUTFIT, Uri.parse(IMPORTED), "final prompt", 0, 2);
         page.render();
         check(page.step == TryOnStep.RETRY, "the unchanged image can be retried");

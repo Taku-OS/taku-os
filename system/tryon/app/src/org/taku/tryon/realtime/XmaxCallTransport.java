@@ -30,14 +30,15 @@ import io.agora.rtc2.video.VideoEncoderConfiguration;
 
 /** Native Xmax X2.1 external video only. No camera, microphone, local relay, SDK logging or persisted pixels. */
 final class XmaxCallTransport implements RealtimeCallTransport {
-    private static final XmaxEngineLease ENGINE = new XmaxEngineLease();
+    private static final XmaxEngineLease ENGINE = XmaxEngineLease.PROCESS_GLOBAL;
     private static final int CLEANUP_ATTEMPTS = 3;
     private static final long MAX_CLEANUP_RETRY_SECONDS = 300;
     private final Context context;
     private final CallTryOnRtc.Listener listener;
     private final XmaxSessionClient client;
+    private final boolean temporaryCredential;
     private final CallTryOnRtcDiagnostics diagnostics = new CallTryOnRtcDiagnostics();
-    private final XmaxStartupDeadlines startupDeadlines = new XmaxStartupDeadlines(XmaxSessionClient.SESSION_MS, XmaxSessionClient.FIRST_FRAME_MS);
+    private final XmaxStartupDeadlines startupDeadlines;
     private final AtomicBoolean started = new AtomicBoolean(), stopped = new AtomicBoolean(), inputBusy = new AtomicBoolean(), outputBusy = new AtomicBoolean();
     private final AtomicBoolean firstFrame = new AtomicBoolean();
     private final AtomicBoolean heartbeatBusy = new AtomicBoolean();
@@ -62,7 +63,11 @@ final class XmaxCallTransport implements RealtimeCallTransport {
     private boolean cleanupPendingReported;
 
     XmaxCallTransport(Context context, String environment, CallTryOnRtc.Listener listener) {
-        this(context, listener, new XmaxSessionClient(environment), newWorker());
+        this(context, environment, listener, false, XmaxSessionClient.SESSION_MS);
+    }
+    XmaxCallTransport(Context context, String environment, CallTryOnRtc.Listener listener,
+            boolean temporaryCredential, long sessionLimitMs) {
+        this(context, listener, new XmaxSessionClient(environment), newWorker(), temporaryCredential, sessionLimitMs);
     }
     private static ScheduledExecutorService newWorker() {
         ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(
@@ -72,11 +77,18 @@ final class XmaxCallTransport implements RealtimeCallTransport {
     }
     XmaxCallTransport(Context context, CallTryOnRtc.Listener listener, XmaxSessionClient client,
             ScheduledExecutorService worker) {
+        this(context, listener, client, worker, false, XmaxSessionClient.SESSION_MS);
+    }
+    XmaxCallTransport(Context context, CallTryOnRtc.Listener listener, XmaxSessionClient client,
+            ScheduledExecutorService worker, boolean temporaryCredential, long sessionLimitMs) {
         if (context == null || listener == null) throw new IllegalArgumentException("invalid_request");
         this.context = context.getApplicationContext();
         this.listener = listener;
         this.client = client;
         this.worker = worker;
+        this.temporaryCredential = temporaryCredential;
+        long clamped = Math.max(1_000L, Math.min(XmaxSessionClient.SESSION_MS, sessionLimitMs));
+        this.startupDeadlines = new XmaxStartupDeadlines(clamped, Math.min(clamped, XmaxSessionClient.FIRST_FRAME_MS));
     }
     void recordReference(int promptChars, int width, int height) {
         diagnostics.initialInputMetadata(promptChars, width, height, -1);
@@ -92,7 +104,8 @@ final class XmaxCallTransport implements RealtimeCallTransport {
                     startupDeadlines.sessionDelayMs(), TimeUnit.MILLISECONDS);
             enqueue(() -> {
                 try {
-                    session = client.open(credential); if (stopped.get()) return;
+                    session = temporaryCredential ? client.openWithTemporaryKey(credential) : client.open(credential);
+                    if (stopped.get()) return;
                     reference = client.uploadReference(referenceDataUriOrNull); if (stopped.get()) return;
                     task = UUID.randomUUID().toString(); createEngine();
                 } catch (XmaxSessionClient.Failure failure) { if (!stopped.get()) providerFailure(failure); }

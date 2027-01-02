@@ -9,7 +9,7 @@ import java.util.Set;
 /** Strict, bounded CLI object syntax. Nested values, duplicate keys and coercions are forbidden. */
 public final class ApiArguments {
     private static final int MAX_BYTES=32*1024;
-    private static final Set<String> FIELDS=Set.of("mode","provider","region","referenceUri","prompt","referenceExpires","x","y");
+    private static final Set<String> FIELDS=Set.of("mode","provider","region","source","referenceUri","prompt","referenceExpires","x","y");
     private final String source;
     private final Set<String> fields;
     private int at;

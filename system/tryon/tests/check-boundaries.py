@@ -36,7 +36,8 @@ assert manifest.get(ns+'sharedUserId') is None
 assert any(p.get(ns+'name')=='org.agentos.permission.POST_ISLAND' for p in manifest.findall('uses-permission'))
 for source in (root/'app/src').rglob('*.java'):
     text=source.read_text()
-    assert 'content://org.agentos.assistant.camera-tryon' not in text,source
+    if 'content://org.agentos.assistant.camera-tryon' in text:
+        assert source.name == 'CallTryOnBridge.java', source
     assert 'org.agentos.proactivity.api' not in text,source
     if 'LiveTryOnContract' in text:
         assert source.name in {'DirectLiveTryOnActivity.java','TryOnController.java'},source
@@ -60,4 +61,16 @@ assert broker.count('tool("try_on",')==1 and 'assistant/try-on' in broker
 gateway=(root/'app/src/org/taku/tryon/realtime/LegacyCosplayGateway.java').read_text()
 assert 'putString("speechLanguage"' not in gateway
 assert any(q.get(ns+'name')=='org.agentos.shopping' for q in manifest.findall('./queries/package'))
+permission="org.agentos.assistant.permission.CALL_TRY_ON"
+assert any(p.get(ns+"name")==permission for p in manifest.findall("uses-permission"))
+assistant_root=root.parent/"assistant"
+bridge_manifest=ET.parse(assistant_root/"AndroidManifest.xml").getroot()
+assert any(p.get(ns+"name")==permission and p.get(ns+"protectionLevel")=="signature|knownSigner"
+           for p in bridge_manifest.findall("permission"))
+assert any(p.get(ns+"name")==".TryOnGatewayProvider" and p.get(ns+"permission")==permission
+           for p in bridge_manifest.findall("application/provider"))
+signer=ET.parse(assistant_root/"res/values/tryon.xml").getroot().findtext("string-array/item")
+assert f'TRYON_CERT_SHA256 = "{signer}"' in (root/"contract/org/taku/cosplay/api/CosplayContract.java").read_text()
+connection=(assistant_root/"broker/org/agentos/lab/NativeBridge.java").read_text().split('case "cameraTryOn":',1)[1].split("break;",1)[0]
+assert connection.index("assistantPeer(uid,peerDomain(s))") < connection.index("CameraTryOnRelay.control(input)")
 print('Try-on manifest boundaries: passed (static only; no Android/runtime/model)')

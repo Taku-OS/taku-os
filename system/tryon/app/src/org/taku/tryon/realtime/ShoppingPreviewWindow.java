@@ -655,6 +655,17 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
         root.setScaleX(1); root.setScaleY(1); updateLayout();
     }
 
+    boolean canApplyToCall() {
+        return generatedFrameShown && !closed && !closing && !captureHidden && !collapsed && !originalHeld;
+    }
+
+    void enableCallReview(Runnable apply) {
+        Button button = chrome.callAction(() -> {
+            if (canApplyToCall()) apply.run();
+        });
+        content.addView(button, new FrameLayout.LayoutParams(-1, dp(40)));
+    }
+
     void setCharacterModel(String modelLabel) {
         automaticReveal = false; characterPreview = true; characterModelLabel = modelLabel;
         chrome.characterPreview();
@@ -678,7 +689,7 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
         boolean guide = !characterPreview && readyReported && !generatedFrameShown;
         // While preparing in a small garment window the alignment caption owns the bottom edge.
         status.setVisibility(guide && !expanded ? View.GONE : View.VISIBLE);
-        long seconds = snapshot == null ? 60 : snapshot.remainingSeconds;
+        long seconds = snapshot == null ? 180 : snapshot.remainingSeconds;
         chrome.state(readyReported, generatedFrameShown, originalHeld && displayedOriginal != null, seconds);
         String label = generatedFrameShown ? "Live" : "Preparing…";
         if (!android.text.TextUtils.equals(pillStatus.getText(), label)) pillStatus.setText(label);

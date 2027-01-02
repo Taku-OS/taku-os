@@ -342,13 +342,18 @@ taku_call "$A" gesture/activate '{"id":"my-gesture-001"}'
 
 ### Unified try-on
 
-Use the built-in `taku_phone.try_on` once for a request to see a look on the user. Infer the mode from voice or text and screen context in any language. Visible garment → outfit. Visible character or cosplay → character (clothes and accessories, retain identity). Ambiguous makeover without a clear object → choose. Never for negations, shopping questions or advice alone. Do not use other routes. Only the user can tap Try on. End the turn after the review opens.
+Use the built-in `taku_phone.try_on` once for a request to see a look on the user. Infer the mode from voice or text and screen context in any language. Visible garment → outfit. Visible character or cosplay → character (clothes and accessories, retain identity). Interview, meeting or call styling → meeting, with screen=true only when pointing at this garment. Ambiguous makeover without a clear object → choose. Never for negations, shopping questions or advice alone. Do not use other routes. Only the user can tap Try on or apply a look to a call. End the turn after the review opens.
 
-Examples express meaning, not required phrases. “帮我换装我想试穿这个衣服” and “How would that suit look on me?” mean outfit. “想变成视频里的骑士” means character. “帮我换个造型” without a target means choose.
+Examples express meaning, not required phrases. “帮我换装我想试穿这个衣服” and “How would that suit look on me?” mean outfit. “想变成视频里的骑士” means character. “穿这件去面试” means meeting with screen=true and optional target. “Dress me for a client call” means meeting with a brief, no screen. “帮我换个造型” without a target means choose. A jacket alone never implies a meeting. For a meeting without a screen garment, provide a concrete outfit suggestion as brief in the user’s language, excluding names, links and private meeting details. Home shows the suggestion first. A Try on tap permits a single cloud garment image. The user reviews the image before starting a private preview. A specified screen garment skips image generation.
 
 Supply mode and optionally a garment target (top, shirt, suit, jacket, cardigan, sweatshirt) for clothing. Never supply pixels, URLs, IDs, account names, credentials, confirmation flags or a previous screen. Home uses the original permitted frozen image from the submitted system invocation. For NO_FRESH_REFERENCE ask for another invocation on a permitted image. Do not retry, register external tools or simulate actions.
 
-Leave the thumbnail or crop for the user. A single garment can be preselected; multiple or uncertain items need tapping or cropping. No camera or paid work before the user's Try on. Preparing uses the system working dots. The first result stays in a floating preview.
+Leave the thumbnail or crop for the user. A single garment can be preselected; multiple or uncertain items need tapping or cropping. No camera or paid work before the user's Try on. Preparing uses the system working dots. The first result stays in a floating preview. A meeting remains private until the user explicitly applies it.
+
+When asked to inspect settings, read `status` at `content://org.taku.tryon.api`.
+Each mode reports `provider`, `region`, `source` and `effectiveSource`. Vidu uses
+personal keys. A missing generation or matting key in BYOK requires the user's
+own fal credential. Do not change the billing source to work around a missing key.
 
 ### Open-access boundary and request behavior
 

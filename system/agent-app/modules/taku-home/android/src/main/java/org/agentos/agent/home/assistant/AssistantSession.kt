@@ -702,7 +702,10 @@ class AssistantSession private constructor(private val context: Context, private
     if (flow.value.characterTryOn != null) return CharacterTryOn.RequestResult.Unavailable("BUSY", "Review already open")
     val result = when {
       request.mode == TryOnMode.Choose -> characterTryOn.choose()
-      !request.screen -> return openMode(request)
+      !request.screen -> {
+        clearCharacterInvocation("meeting_without_reference")
+        characterTryOn.recommend(request.brief)
+      }
       else -> characterTryOn.request(request.mode, request.target)
     }
     if (flow.value.characterTryOn != null) {
@@ -723,7 +726,7 @@ class AssistantSession private constructor(private val context: Context, private
     closeEntry()
     return try {
       context.startActivity(Intent().setClassName("org.taku.tryon", "org.taku.tryon.realtime.TryOnActivity")
-        .putExtra("reviewMode", request.mode.name.lowercase()).putExtra("brief", request.brief)
+        .putExtra("reviewMode", request.mode.name.lowercase())
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
       CharacterTryOn.RequestResult.Confirming(UUID.randomUUID().toString().replace("-", ""), "org.taku.tryon", null)
     } catch (_: RuntimeException) {
@@ -731,12 +734,16 @@ class AssistantSession private constructor(private val context: Context, private
     }
   }
 
+  internal fun confirmMeetingSuggestion(requestId: String) = characterTryOn.confirmMeeting(requestId)
+
   internal fun chooseTryOn(requestId: String, mode: TryOnMode) {
     val card = flow.value.characterTryOn ?: return
     if (card.requestId != requestId || card.mode != TryOnMode.Choose || mode == TryOnMode.Choose ||
       voiceDeviceUnavailable()) return
-    if (mode == TryOnMode.Meeting) return
-    if (activeCharacterInvocation?.turn?.submitted != true ||
+    if (mode == TryOnMode.Meeting) {
+      clearCharacterInvocation("meeting_without_reference")
+      characterTryOn.recommend(null)
+    } else if (activeCharacterInvocation?.turn?.submitted != true ||
       characterTryOn.reference(outfit = true) == null) {
       openMode(TryOnTool(mode))
     } else scope.launch {
