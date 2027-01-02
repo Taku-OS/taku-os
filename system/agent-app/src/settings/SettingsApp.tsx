@@ -25,7 +25,7 @@ import {DeveloperPage} from './pages/DeveloperPage';
 import {RoutingPage} from './pages/RoutingPage';
 import {GroupPage} from './pages/GroupPage';
 import {BridgePage} from './pages/BridgePage';
-import {AudioStatusPage, ReadingPage, TranslationPage, VoiceInputPage, VoicePage} from './pages/VoicePages';
+import {AudioStatusPage, LiveProviderPage, ReadingPage, TranslationPage, VoiceInputPage, VoicePage} from './pages/VoicePages';
 import {KeyboardPage} from './pages/KeyboardPage';
 import {AppAccessPage, AppDetailPage} from './pages/AppAccessPages';
 import {WorkspacePage, WorkspacesPage} from './pages/WorkspacesPages';
@@ -35,7 +35,7 @@ import type {AppPermissionsRepository} from '../model/appPermissions';
 const pages = {
   home: HomePage, account: AccountPage, runtime: RuntimePage, gemini: GeminiPage, agent: AgentPage, model: ModelPage, usage: UsagePage,
   calls: CallsPage, developer: DeveloperPage, routing: RoutingPage, group: GroupPage, bridge: BridgePage,
-  voice: VoicePage, voiceInput: VoiceInputPage, translation: TranslationPage, reading: ReadingPage, audioStatus: AudioStatusPage,
+  voice: VoicePage, liveProvider: LiveProviderPage, voiceInput: VoiceInputPage, translation: TranslationPage, reading: ReadingPage, audioStatus: AudioStatusPage,
   keyboard: KeyboardPage, appAccess: AppAccessPage, appDetail: AppDetailPage, workspaces: WorkspacesPage, workspace: WorkspacePage,
 } as const;
 

@@ -21,7 +21,31 @@
       "url": "https://github.com/longbridge/nsh/releases/download/v0.10.1/nsh-embed-android.zip",
       "sha256": "0ca6a19943dd2a2bbde5deb31962554875a0c6e41e157e8a350dc4931d68b888",
       "bytes": 168311038,
+      "aarSha256": "f1a69c0d214d829f7fd82abb95005749d04d8aa16dd5064d316915dba4555e95",
+      "aarBytes": 81744526,
       "license": "Apache-2.0"
+    },
+    {
+      "path": "system/nsh-genui/prebuilt/arm64-v8a/libtaku_nsh_compiler.so",
+      "url": "https://github.com/Taku-OS/taku-os/releases/download/nsh-compiler-v0.10.1-b799cb02/libtaku_nsh_compiler-v0.10.1-arm64-v8a.so",
+      "githubRelease": {
+        "repo": "Taku-OS/taku-os",
+        "tag": "nsh-compiler-v0.10.1-b799cb02",
+        "asset": "libtaku_nsh_compiler-v0.10.1-arm64-v8a.so"
+      },
+      "sha256": "36d667649221aae61c524a0866457ce325074e3c8e0b0073cdbbde62b4a51891",
+      "bytes": 37074328,
+      "license": "Apache-2.0",
+      "nshVersion": "0.10.1",
+      "nshGitRevision": "b799cb02bf7b01ffec81b2d2df6b42fee56f9b74",
+      "abi": "arm64-v8a",
+      "loadAlignment": 16384,
+      "sourceInputs": {
+        "system/nsh-genui/compiler-jni/Cargo.lock": "cb8fa6426939eed95229f548a802a0cd7ff93b55747c89a41e04ebdf8cf0bfe2",
+        "system/nsh-genui/compiler-jni/Cargo.toml": "48f939b36bc3fa08296720eac19d89b21cecd302620af61a734f52d5e31ad3f6",
+        "system/nsh-genui/compiler-jni/build-compiler.sh": "6aa551df03d6dd241eb926b47a1c666059fcf08f2793d565ebea7062864a7969",
+        "system/nsh-genui/compiler-jni/src/lib.rs": "77e8566eb715a4e98c41a9e90c8d6eb1a5dd1bb33e34d6b9c92cea7c9a459698"
+      }
     },
     {
       "path": "system/localapp-installer/downloads/apksig.jar",
@@ -151,20 +175,20 @@
     },
     {
       "path": "system/agent-app/out/TakuAgent.apk",
-      "bytes": 63883958,
-      "sha256": "b32b406cb5bbe533b8a60438bfbe1a2cf28107da0f88e4cbbce2d68140ec7970",
+      "bytes": 63896246,
+      "sha256": "aae7aaa5e27d7ba62b3555890b95f693b1bd3ec73f3efd2b6bbcadf2c3cb32d6",
       "package": "org.agentos.agent",
-      "versionCode": 126,
-      "versionName": "0.5.113",
+      "versionCode": 135,
+      "versionName": "0.5.122",
       "certificateSha256": "c8a2e9bccf597c2fb6dc66bee293fc13f2fc47ec77bc6b2b0d52c11f51192ab8",
       "homeActivity": "org.agentos.agent.home.HomeActivity",
-      "sourceCommit": "e668d943630f3e4804ac3c3e84ad1b0615c0a468",
+      "sourceCommit": "59397be7fa574030de728b3e4118bd62bc85fdc5",
       "sourceInputs": {
         "system/agent-app/.gitignore": "dcabecbba3d00a4b785b977b894fdfb2ac1f59b6a6efa1750646473694de228b",
         "system/agent-app/.npmrc": "d1c42404143c006922404cbb43573a3e217b2fe9700d9cfb72cd6d8689e4ad26",
-        "system/agent-app/app.json": "c8618566581d9cebbf74e8275316a87776a079304a75d14d0f5d776682013e97",
+        "system/agent-app/app.json": "c177fb0e4e41df73d29ecc3996b974861da052e0979b7a303f12ac795df77fe1",
         "system/agent-app/contract/genui/org/agentos/genui/GenUiPin.kt": "ab0718adfd06697c10542d445a865a9fd23c10e9c3221ae0985a62db1540d32d",
-        "system/agent-app/contract/genui/org/agentos/genui/GenUiToolchain.kt": "ec17272b4fc0682c06206eb173dcafac9662fa9250fc6a84f95a08cc5eb4c77a",
+        "system/agent-app/contract/genui/org/agentos/genui/GenUiToolchain.kt": "df3045fe5dd0945000749f45836311a0ba0c09b584654dcf6f5d2be6ed244b8f",
         "system/agent-app/contract/genui/org/agentos/genui/InlineRenderContract.kt": "b3adf21ef8d660426900f8a8556540693dce4a61814c200b2b5efc9da3e1aadf",
         "system/agent-app/contract/genui/org/agentos/genui/RenderTarget.kt": "ab5901d69902ca3cfb59948826b5f7407aed82013df3cc99a43fdf7b8ae0346c",
         "system/agent-app/contract/genui/org/agentos/genui/TapRecognizer.kt": "77f8bc01698c3c2cf8e193c219e47dea5cfe26ac003d47578d70fa76f0a2467b",
@@ -694,7 +718,7 @@
         "system/agent-app/src/app/app-permissions.tsx": "c337c066cb3ddc2ac1c630723ef113ce98b8ce2fb48cc16ca5fed4ed0d2560b2",
         "system/agent-app/src/app/assistant-management.tsx": "1cac20412e8e6f77e9883b547b999fea3beec56669dda0ea4c3dcd5ca3fe6c93",
         "system/agent-app/src/app/assistant-suggestion.tsx": "ff92aeab4135726c183df41118a1b55c6fbce5d48c6bf499d8322575bc91d819",
-        "system/agent-app/src/app/components.tsx": "c38e6d6a5bde22f61f77de3da4af4d18ce0ff47adb30aa93b2321b0298c92218",
+        "system/agent-app/src/app/components.tsx": "afa9be3be1c030fad5ba1b9df56348fe09a1223744a64df7840b4f168ec6ec9f",
         "system/agent-app/src/app/connectors.tsx": "7cc5358b5d09a7cded718b882d1c050b0f86e078ae857417cae7296a612f7c12",
         "system/agent-app/src/app/index.tsx": "7ef01d4f4db6ec4d78ba4d98b87c9080b57ee55cb6280b9ff4a7389daa872599",
         "system/agent-app/src/app/panel.tsx": "9b8f54b9a672586749a25c4c4970afc218a6c82ba513abf7fad14f29cc6b2709",
@@ -963,7 +987,7 @@
         "system/agent-app/src/screens/AgentScreen.tsx": "ac7b0c0596f08562c146ea85240257180255fff05e80112acfa8ab377ce7f705",
         "system/agent-app/src/screens/AgentScreen.web.tsx": "e4eea8ac3864ee93db289c4f79846838215ad0af0ecadb385d084e4c5da35ab9",
         "system/agent-app/src/settings/AccountSettings.tsx": "5da6e75d2514f4d7160fbf88c043b747f1381dbed8a730b2742941a55e0f812b",
-        "system/agent-app/src/settings/SettingsApp.tsx": "e28369417780c7c7de289236bea0f4913411aefbc2ad49e532d978458f9ce327",
+        "system/agent-app/src/settings/SettingsApp.tsx": "f49dc7320777a1125858405b5e6a39100c1713e8a9cf05bc4bd5b045f135e78a",
         "system/agent-app/src/settings/SettingsRoute.tsx": "cd076d17b8c87644be2439f9e3848f9ad8967604a338d394dd984858fad9e225",
         "system/agent-app/src/settings/SignInMarks.tsx": "9b28b39390c2f358fe0f81939d9e2c4ee5d1ef991e6b4db3b1546a0b6f412222",
         "system/agent-app/src/settings/TakuCreditsAccount.tsx": "606a3b98f7cbff727b6d6e7d0f3e4de3edf75cc0fc4e0564427daf4ec32ab989",
@@ -973,8 +997,8 @@
         "system/agent-app/src/settings/fixture.ts": "f44eb6748cacc32fa384deeaf8b65685db5abd16563daa0b26da7008f4048333",
         "system/agent-app/src/settings/hooks.ts": "004f0e5c8434ce150c6ffae7cbaa18cadbc71a1f4f7d940155bad8f7907178a5",
         "system/agent-app/src/settings/keyboardWrites.ts": "7dc32a1935f685c65f0d9ab3a4eefcee74d8fb2517bb801fb44f95a800f1f004",
-        "system/agent-app/src/settings/kit.tsx": "1e661a1350afc81961e1d4e64d512850322a15c4dbcbf9f2848dbdb44e820c5d",
-        "system/agent-app/src/settings/model.ts": "ea7b2d696e257f9530e72476b7cf3a560065d94f5185259b8ced387f043d0b70",
+        "system/agent-app/src/settings/kit.tsx": "f9fa4c39d061305547ff1eb32155f6cfddb98b3b82e91f29678c1fa818bafed9",
+        "system/agent-app/src/settings/model.ts": "2123f396211ca41deef28f82a6426b2d2e7f69d527f15110eb27f0e6843109a0",
         "system/agent-app/src/settings/pages/AccountPage.tsx": "918eb0e08367d65b6f1f5c217d3405f45b2e7b42ba7ca7d37d3bafdfb5290391",
         "system/agent-app/src/settings/pages/AgentPage.tsx": "a6bd2fa9df0f00b57e04fcb85da67d0388f9749e9d9aa50d585b3c0aa93d0cae",
         "system/agent-app/src/settings/pages/AppAccessPages.tsx": "a2a05e9b764b964b9ae827aebf8f4db89b82bda01250b56ab8755787370a67fd",
@@ -989,7 +1013,7 @@
         "system/agent-app/src/settings/pages/RoutingPage.tsx": "c9f169022b87e8edfdd9424bf2ce7f6431d593f2480dbd1ffb73ed1da9ffb5ce",
         "system/agent-app/src/settings/pages/RuntimePage.tsx": "652975ab3f4e8715c1e6b1840b20478cfe7951452e9bc97e00989415b649eae3",
         "system/agent-app/src/settings/pages/UsagePage.tsx": "949555b56ae1f28cae0d985721d50e15802e8681c79499ef343269aaa6e00ac5",
-        "system/agent-app/src/settings/pages/VoicePages.tsx": "30f56917d7fb9c41666468daaf87110605000e3c9f7751aa158676355623b416",
+        "system/agent-app/src/settings/pages/VoicePages.tsx": "da9712f422a5290f4b20fc54500cae53aa8ac15bb2d9ba77c2873efe05b5e862",
         "system/agent-app/src/settings/pages/WorkspacesPages.tsx": "5be5b2afdaf5c4989f9de5541ced896ef068a5ad92bd4f56c0d5593fcf7aca97",
         "system/agent-app/src/settings/readQueue.ts": "d951274baecfcbc47b29c0a98e55acbab4d01b8a15c71724f1df7ee32efea738",
         "system/agent-app/src/settings/signIn.tsx": "3720d2e2cfcbcaf9122cb000c2269c6077a7cdfdaf79fe0a83bb5e6f739c6419",
@@ -1048,7 +1072,7 @@
         "system/audio-engine/contract/org/agentos/audio/VoiceCatalog.kt": "257102e020b913d59ed7a2233bb01bb17290f65d4728dfd956568b9422b14e58",
         "system/design-system/android/glass/org/agentos/design/glass/LiquidGlass.kt": "b44c87da7e03362209e2ab218c340ebd758852a61cd15ce94750b2a402c5992b",
         "system/design-system/android/glass/org/agentos/design/glass/SmoothCorners.kt": "58a5dd98b9c2517c4fa52ea670e715c1dd0c92ee24b2934f28827e6497821245",
-        "system/design-system/generated/icons.ts": "e545ded169066fbcdd32c26f6346e95cf0d36277faa59a32c806d2e3cacb7400",
+        "system/design-system/generated/icons.ts": "7430fda46995f06676a2e172f722577bd6cafbb1212d2699ced2c85760710508",
         "system/design-system/generated/tokens.ts": "b0c81b3836b2f324d18bdbf01b77e8e562f22e7f1b68d6fd1ec8b34e7c41e616",
         "system/design-system/licenses/HankenGrotesk-OFL.txt": "bb93c61eef5b10204ac305aeb3d204ce74c22c40aa8398f9e2c3bdab2263f2d1",
         "system/design-system/licenses/JetBrainsMono-OFL.txt": "a76abf002c49097d146e86740a3105a5d00450b1592e820a1109a8c5680cd697",
@@ -1068,11 +1092,11 @@
         "system/tryon/contract/org/taku/cosplay/api/CosplayContract.java": "6f8912c0e55bfb80ed6a72b267603af0efc1b0d57fc743b3415aabace139fb62",
         "system/tryon/contract/org/taku/tryon/contract/LiveTryOnContract.java": "ce6299508700e912710583da1a32aa67e1b6e748adbe15a1237a3458996550d4"
       },
-      "url": "https://github.com/Taku-OS/taku-os/releases/download/agent-ui-0.5.113-code126-e668d943/TakuAgent-0.5.113-code126-arm64.apk",
+      "url": "https://github.com/Taku-OS/taku-os/releases/download/agent-ui-0.5.122-code135-59397be7/TakuAgent-0.5.122-code135-arm64.apk",
       "githubRelease": {
         "repo": "Taku-OS/taku-os",
-        "tag": "agent-ui-0.5.113-code126-e668d943",
-        "asset": "TakuAgent-0.5.113-code126-arm64.apk"
+        "tag": "agent-ui-0.5.122-code135-59397be7",
+        "asset": "TakuAgent-0.5.122-code135-arm64.apk"
       }
     }
   ],

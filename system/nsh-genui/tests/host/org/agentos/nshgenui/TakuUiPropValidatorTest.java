@@ -66,7 +66,7 @@ public final class TakuUiPropValidatorTest {
 
     /** The charts and what music and posts are shown as, in the same way. */
     private static void chartsAndMedia() {
-        String imports = "import { TakuCover, TakuDotTrend, TakuPhotoStack, TakuProgress, TakuRangeScale, TakuRings } from \"taku-ui\";\n";
+        String imports = "import { TakuCover, TakuCoverText, TakuDotGlyph, TakuDotTrend, TakuPhotoStack, TakuProgress, TakuRangeScale, TakuRings } from \"taku-ui\";\n";
         isRefused(imports + "<TakuDotTrend data={rates} accessibilityLabel=\"Heart rate\" />", "<TakuDotTrend> has no \"data\"", "needs \"values\"");
         isRefused(imports + "<TakuDotTrend values={rates} />", "needs \"accessibilityLabel\"");
         passes(imports + "<TakuDotTrend values={rates} min={50} max={110} accessibilityLabel=\"Heart rate\" />");
@@ -80,6 +80,12 @@ public final class TakuUiPropValidatorTest {
         passes(imports + "<TakuPhotoStack items={[{ image: beach, name: \"Ada\", footer: <Text>12</Text> }]} index={0} onChange={({ index }) => front.set(index)} />");
         isRefused(imports + "<TakuCover title=\"Blue Train\" />", "has no \"title\"", "needs \"name\"");
         passes(imports + "<TakuCover name=\"Blue Train\" image={cover} record playing={playing()} size={96} />");
+        isRefused(imports + "<TakuCoverText picture={street} headline=\"Gion at dusk\" />", "has no \"picture\", \"headline\"", "needs \"image\", \"title\"");
+        passes(imports + "<TakuCoverText image={street} shade=\"#7A5C3E\" meta=\"Kyoto\" title=\"Gion at dusk\" detail=\"Tea at 15:00\" class=\"aspect-square\" onPress={open} accessibilityLabel=\"A street\" />");
+        // A sign is one of the design's by its name, or a card's own by its rows.
+        isRefused(imports + "<TakuDotGlyph grid={[\"#\"]} />", "<TakuDotGlyph> has no \"grid\"");
+        passes(imports + "<TakuDotGlyph rows={[\"....#....\", \"...###...\"]} size={64} tone=\"brand\" />");
+        passes(imports + "<TakuDotGlyph name=\"rain\" />");
     }
 
     private static void whatIsNotTheLibrarysPasses() {

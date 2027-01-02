@@ -46,6 +46,10 @@ if [[ -n "${NSH_SOURCE_DIR:-}" && -d "$NSH_SOURCE_DIR/crates/nsh-bundler" ]]; th
     --config "patch.\"https://github.com/longbridge/nsh\".nsh-base.path=\"$NSH_SOURCE_DIR/crates/nsh-base\""
   )
 fi
+LOCK_ARGS=()
+if [[ ${#PATCH_ARGS[@]} -eq 0 ]]; then
+  LOCK_ARGS+=(--locked)
+fi
 
 cd "$ROOT"
 CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$LINKER" \
@@ -55,7 +59,7 @@ AR_aarch64_linux_android="$AR_BIN" \
 RANLIB_aarch64_linux_android="$RANLIB_BIN" \
 BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--sysroot=$SYSROOT -I$SYSROOT/usr/include -I$SYSROOT/usr/include/aarch64-linux-android" \
 CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" \
-  rustup run "$TOOLCHAIN" cargo build --release --target "$TARGET" "${PATCH_ARGS[@]}"
+  rustup run "$TOOLCHAIN" cargo build "${LOCK_ARGS[@]}" --release --target "$TARGET" "${PATCH_ARGS[@]}"
 
 cp -f "$ROOT/target/$TARGET/release/libtaku_nsh_compiler.so" "$OUT_DIR/libtaku_nsh_compiler.so"
 ls -lh "$OUT_DIR/libtaku_nsh_compiler.so"

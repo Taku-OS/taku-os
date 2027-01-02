@@ -2210,6 +2210,7 @@ dependencies = [
 [[package]]
 name = "nsh-base"
 version = "0.10.1"
+source = "git+https://github.com/longbridge/nsh?tag=v0.10.1#b799cb02bf7b01ffec81b2d2df6b42fee56f9b74"
 dependencies = [
  "chrono",
  "html5ever",
@@ -2236,6 +2237,7 @@ dependencies = [
 [[package]]
 name = "nsh-bundler"
 version = "0.10.1"
+source = "git+https://github.com/longbridge/nsh?tag=v0.10.1#b799cb02bf7b01ffec81b2d2df6b42fee56f9b74"
 dependencies = [
  "anyhow",
  "dunce",
@@ -2266,6 +2268,7 @@ dependencies = [
 [[package]]
 name = "nsh-core"
 version = "0.10.1"
+source = "git+https://github.com/longbridge/nsh?tag=v0.10.1#b799cb02bf7b01ffec81b2d2df6b42fee56f9b74"
 dependencies = [
  "cap-std",
  "crc32fast",
@@ -2298,6 +2301,7 @@ dependencies = [
 [[package]]
 name = "nsh-i18n"
 version = "0.10.1"
+source = "git+https://github.com/longbridge/nsh?tag=v0.10.1#b799cb02bf7b01ffec81b2d2df6b42fee56f9b74"
 dependencies = [
  "jiff-tzdb",
  "rust-i18n-support",
@@ -2307,6 +2311,7 @@ dependencies = [
 [[package]]
 name = "nsh-js"
 version = "0.10.1"
+source = "git+https://github.com/longbridge/nsh?tag=v0.10.1#b799cb02bf7b01ffec81b2d2df6b42fee56f9b74"
 dependencies = [
  "getrandom",
  "icu_normalizer",
@@ -2328,6 +2333,7 @@ dependencies = [
 [[package]]
 name = "nsh-macros"
 version = "0.10.1"
+source = "git+https://github.com/longbridge/nsh?tag=v0.10.1#b799cb02bf7b01ffec81b2d2df6b42fee56f9b74"
 dependencies = [
  "imagesize",
  "proc-macro2",

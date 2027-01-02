@@ -28,7 +28,7 @@ import {dialogSpace, pinsDialogActions, revealOffset, type RevealAlign} from './
 import {settingsScrollPosition, type SystemAiState} from './model';
 
 export type PageName = 'home' | 'account' | 'runtime' | 'gemini' | 'agent' | 'model' | 'usage' | 'calls' | 'developer' | 'routing' | 'group' | 'bridge'
-  | 'voice' | 'voiceInput' | 'translation' | 'reading' | 'audioStatus' | 'keyboard' | 'appAccess' | 'appDetail' | 'workspaces' | 'workspace';
+  | 'voice' | 'liveProvider' | 'voiceInput' | 'translation' | 'reading' | 'audioStatus' | 'keyboard' | 'appAccess' | 'appDetail' | 'workspaces' | 'workspace';
 export type PageRef = {name: PageName; params?: Record<string, string>};
 export type Gateway = <T = Record<string, unknown>>(action: AgentAction, params?: Record<string, unknown>) => Promise<T>;
 export type ToastAction = {label: string; onPress: () => void};

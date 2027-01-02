@@ -60,6 +60,17 @@ public final class ProjectAssetsTest {
     }
 
     public static void main(String[] args) throws IOException {
+        int[] photo = new int[50];
+        Arrays.fill(photo, 0xff0088cc);
+        Arrays.fill(photo, 30, 50, 0xff826442);
+        photo[40] = 0x00ffffff;
+        photo[41] = 0xff0000ff;
+        check("#826442".equals(CoverColors.INSTANCE.representative(photo, 10, 5)), "use the dominant bottom hue");
+        Arrays.fill(photo, 0xffffffff);
+        check("#ffffff".equals(CoverColors.INSTANCE.representative(photo, 10, 5)), "white photo");
+        check(CoverColors.INSTANCE.representative(new int[1], 1, 1) == null, "transparent photo");
+        check("#000000".equals(CoverColors.INSTANCE.representative(new int[]{0xff000000}, 1, 1)), "black photo");
+
         Path root = Files.createTempDirectory("taku-project-assets");
         try {
             run(root);
