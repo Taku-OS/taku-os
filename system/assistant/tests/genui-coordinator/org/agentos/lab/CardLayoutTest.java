@@ -56,6 +56,10 @@ public final class CardLayoutTest {
 
     private void run() throws Exception {
         check(published(null).equals(PLAIN), "a card that asks for nothing is a full one");
+        // One scale with the automatic reminders' cards (FeedRank): nobody scored this one, so what they score higher stands above it.
+        long created = providers.card.getLong("createdAt");
+        check(providers.card.getDouble("rank") == FeedRank.of(FeedRank.PLAIN, created) && providers.card.getDouble("rank") < FeedRank.of(0.7, created - 86_400_000L),
+            "a conversation's card stands at the plain score: " + providers.card.getDouble("rank"));
         for (String span : new String[] {"full", "half"})
             for (String surface : new String[] {"card", "control", "media"})
                 check(published(layout(span, surface)).equals(span + " " + surface), span + " " + surface + " is Home's to show");

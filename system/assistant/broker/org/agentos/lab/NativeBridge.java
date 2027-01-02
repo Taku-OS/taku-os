@@ -1072,6 +1072,9 @@ final class NativeBridge {
    catch(Exception unavailable){server.nativeReply(event.get("id"),PhoneNativeTools.failure("CURRENT_ANDROID_USER_UNAVAILABLE"));return;}
   }
   long inspectionDeadline=inspectTool?WorkspaceInspection.deadlineNanos():0;
+  // Whether a picture is asked for by the automatic reminders' conversation. Asked outside the bridge lock: FeedAgent has a lock of its own.
+  params.remove(FEED_PICTURE);
+  boolean feedPicture=phoneTool&&matchesTool(tool,"fetch_card_image")&&FeedTurns.hidden(params.optString("threadId"));
   try (CleanupWork.Held held13 = lock()) {
   if(method.equals("currentTime/read")){server.nativeReply(event.get("id"),new JSONObject().put("currentTimeAt",System.currentTimeMillis()/1000));return;}
   if(method.equals("item/tool/call")&&retiredPanelTool(params)){server.nativeReply(event.get("id"),PhoneNativeTools.failure("Scenario panel tools have been retired. Answer directly or use existing native capabilities."));return;}
@@ -1240,6 +1243,12 @@ final class NativeBridge {
    }
    // Only a tool declared to send nothing the model chose off the device is an observation (OffDevicePolicy).
    if(!OffDevicePolicy.contained(tool))observation=false;
+   // A read-only conversation gets no picture from outside, except the automatic reminders' one: its request goes
+   // on to FeedAgent.picture (PhoneNativeTools), which asks again whose turn it is and holds it to FeedPictures.
+   if(feedPicture&&mode.equals("readOnly")){
+    params=new JSONObject(params.toString()).put(FEED_PICTURE,true);
+    observation=true;
+   }
    if(!observation&&mode.equals("readOnly")){
     if(preparedShortcut!=null){preparedShortcut.clearInputs();shortcutCalls.remove(params);}
     server.nativeReply(event.get("id"),preparedShortcut!=null?ShortcutEngineOnDevice.modelToolFailure("APP_INPUT_CONFIRMATION_REQUIRED"):PhoneNativeTools.rejected(params,"This conversation is read-only; the phone operation was blocked"));return;
@@ -1383,6 +1392,11 @@ final class NativeBridge {
    }
   });
  }
+ /**
+  * On a fetch_card_image call of the automatic reminders' read-only conversation, set by the bridge alone: the
+  * call runs without the user's word, once FeedAgent.picture admits it where the call runs.
+  */
+ static final String FEED_PICTURE="_feedPicture";
  private static boolean outboundDispatchAllowed(String thread,boolean approved){
   String mode=phonePermissions.get(thread);
   return "full".equals(mode)||"ask".equals(mode)&&approved;
@@ -2088,7 +2102,7 @@ final class NativeBridge {
     if(outbound&&changes.isEmpty()){
      try(CleanupWork.Held held=lock()){
       if(!phoneTurnActive(params)||Thread.currentThread().isInterrupted())return;
-      outboundAllowed=outboundDispatchAllowed(params.optString("threadId"),approved);
+      outboundAllowed=outboundDispatchAllowed(params.optString("threadId"),approved)||params.optBoolean(FEED_PICTURE);
      }
     }
     if(changes.isEmpty()){

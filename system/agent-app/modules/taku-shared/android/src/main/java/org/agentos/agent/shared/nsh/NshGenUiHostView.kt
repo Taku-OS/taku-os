@@ -4,8 +4,10 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.PorterDuff
 import android.graphics.Rect
@@ -16,6 +18,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
+import android.os.SystemClock
 import android.util.Log
 import android.view.Display
 import android.view.MotionEvent
@@ -40,6 +43,7 @@ import org.agentos.genui.InlineRenderContract.KEY_REPORTS_TOUCHES
 import org.agentos.genui.InlineRenderContract.MOUNT_FAILED
 import org.agentos.genui.InlineRenderContract.MSG_CONTENT_SIZE
 import org.agentos.genui.InlineRenderContract.MSG_FIRST_FRAME
+import org.agentos.genui.InlineRenderContract.MSG_FREE
 import org.agentos.genui.InlineRenderContract.MSG_GROUND
 import org.agentos.genui.InlineRenderContract.MSG_HOST_ACTION
 import org.agentos.genui.InlineRenderContract.MSG_HOST_ACTION_REPLY
@@ -48,9 +52,14 @@ import org.agentos.genui.InlineRenderContract.MSG_MOUNT
 import org.agentos.genui.InlineRenderContract.MSG_MOUNT_ERROR
 import org.agentos.genui.InlineRenderContract.MSG_MOUNT_REPLY
 import org.agentos.genui.InlineRenderContract.MSG_ON_SCREEN
+import org.agentos.genui.InlineRenderContract.MSG_PICTURE
 import org.agentos.genui.InlineRenderContract.MSG_PUSH_DATA
 import org.agentos.genui.InlineRenderContract.MSG_RELAYOUT
 import org.agentos.genui.InlineRenderContract.MSG_RELEASE
+import org.agentos.genui.InlineRenderContract.MSG_TAKEN
+import org.agentos.genui.CardControl
+import org.agentos.genui.InlineRenderContract.MSG_CONTROLS
+import org.agentos.genui.InlineRenderContract.MSG_CLICK_CONTROL
 import org.agentos.genui.InlineRenderContract.MSG_TAP
 import org.agentos.genui.MountIdentity
 import org.agentos.genui.UserActivation
@@ -72,6 +81,14 @@ import kotlin.math.ceil
  * A project that ends before its first frame never replaces one that worked: [NshMountLedger] decides
  * when the project itself is to blame, [NshReceipts] tells Taku Assistant, and the view shows the version
  * it is given back, if there is one.
+ *
+ * The card's layer lies below the window, where nothing the window does to its own content reaches it. So the view
+ * also keeps a picture of the card as it last looked, and draws that in the window wherever the layer is not: where
+ * the card is [concealed], around its [visiblePart], and all of it where the card is [still]. What the window blurs,
+ * fades, scales or dissolves there has the card in it.
+ *
+ * A presentation has one session in the render host, and the view that asks last gets it. The one it is taken from
+ * shows the picture until the user turns back to it or the presentation is free, and mounts again then.
  */
 class NshGenUiHostView(context: Context) : FrameLayout(context) {
   interface Listener {
@@ -105,6 +122,12 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
   }
 
   private data class Shown(val project: NshProject, val surface: NshSurface, val ground: CardGround, val grantsJson: String) {
+    /**
+     * What the card's own window paints behind it. A ground that lets something through is what the window around this
+     * view has there too, and the hole takes that away: it is painted once, below the card ([groundSurface]), and the
+     * card's window has none, so its picture can be laid over the window as it is.
+     */
+    val behindCard get() = if (Color.alpha(ground.argb) == 255) ground else ground.copy(argb = Color.TRANSPARENT)
     /** Everything but the data and what is behind, which a mounted project takes without mounting again. */
     val mountKey get() = project.copy(paramsJson = "") to surface
   }
@@ -123,6 +146,9 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
     var seen = false
     /** Where the card's own window takes over a gesture, on Android 15 and later. */
     var inputToken: InputTransferToken? = null
+    /** Its picture has been asked for, and how often that came to nothing in a row. */
+    var pictureAsked = false
+    var picturesFailed = 0
     val touches = NshTouchGate(ViewConfiguration.get(context).scaledTouchSlop)
   }
 
@@ -174,10 +200,28 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
     set(value) {
       if (field == value) return
       field = value
-      if (!value) enter() else if (mount?.entered == true) conceal()
+      if (!value) enter() else {
+        if (mount?.entered == true) conceal()
+        wantPicture()
+      }
+    }
+
+  /**
+   * Whether the card is shown as its picture alone: small in a list, where its own layer could be neither scaled nor
+   * cut off by what is around it. It is mounted for as long as it takes to have that picture, and nothing in it can be
+   * touched: a touch is its owner's.
+   */
+  var still = false
+    set(value) {
+      if (field == value) return
+      field = value
+      if (value) {
+        if (mount?.entered == true) conceal()
+        if (mount?.drawn == true) askForPicture()
+      } else if (mount == null) maybeMount(force = true) else enter()
     }
   /** The user can see and touch the card. */
-  private val letOut get() = mount?.entered == true && !concealed
+  private val letOut get() = mount?.entered == true && !concealed && !still
 
   /**
    * The part of this view that its owner's frames leave to be seen, in its own pixels; null for all of it. A surface is
@@ -188,6 +232,7 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
     set(value) {
       if (field == value) return
       field = value
+      if (value != null) wantPicture()
       postInvalidateOnAnimation()
     }
 
@@ -218,6 +263,9 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
   private var surfaceReady = false
   /** What the window has a hole for and the card's layer is cut off at. */
   private var opening = NOTHING
+  private val semantics = CardAccessibility(context) { id ->
+    if (seen && letOut) sendToSession(MSG_CLICK_CONTROL) { putInt("control", id) }
+  }.apply { visibility = INVISIBLE }
   private var serviceMessenger: Messenger? = null
   private var connection: Connection? = null
   private var mount: Mount? = null
@@ -234,22 +282,57 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
   /** The shown project will not be mounted again; only another one is. */
   private var refused = false
   private val firstFrameDeadline = Runnable(::onFirstFrameDeadline)
+  /** The card as it last looked and what it was a picture of, see [MSG_PICTURE]. */
+  private var picture: Bitmap? = null
+  private var pictureOf: Shown? = null
+  private var pictureAt = 0L
+  private val pictureSoon = Runnable(::askForPicture)
+  private val picturePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+  private val pictureFrame = Rect()
+  /** The mount another view took the presentation from, until that is free or mounted here again. */
+  private var taken: MountIdentity? = null
+  /** A still card has its picture and needs no session until it shows something else. */
+  private val settled get() = still && picture != null && pictureOf == shown
 
   /**
-   * Hides the hole [surfaceView] cuts in the window until the card has drawn into it. Only this view is
+   * Stands in the window for the card's layer. Over all of it, it hides the hole [surfaceView] cuts in the window until
+   * the card has drawn into it, and shows the card's [picture] wherever the card itself is kept out of sight. Around a
+   * card that is let out, it shows the picture where the frames around this view cut the layer off. Only this view is
    * animated: the opacity of a surface view below its window changes the hole and not the card in it.
    */
   private val veil = object : View(context) {
     override fun onDraw(canvas: Canvas) {
+      // Over all of the card the ground is this view's background; around the card's layer it must leave that free.
+      if (!veilCovers) {
+        canvas.clipOutRect(opening)
+        if (Color.alpha(veilGround) != 0) canvas.drawColor(veilGround)
+      } else if (Color.alpha(holeGround) != 0 && !opening.isEmpty) {
+        // The hole has taken the window's own ground away, and the card comes in over what it stands on.
+        canvas.save()
+        canvas.clipRect(opening)
+        canvas.drawColor(holeGround)
+        canvas.restore()
+      }
       scenery?.paint(canvas)
+      val card = picture?.takeIf { !it.isRecycled } ?: return
+      pictureFrame.set(0, 0, width, height)
+      canvas.drawBitmap(card, null, pictureFrame, picturePaint)
     }
   }.apply {
     isClickable = false
     isFocusable = false
     importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-    visibility = GONE
+    // A pre-draw visibility change must not need another layout pass.
+    visibility = INVISIBLE
     layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
   }
+
+  /** Whether the [veil] is over all of the card, or only around what is let out of it. */
+  private var veilCovers = true
+  /** An opaque ground, which the veil paints wherever it stands for the card. */
+  private var veilGround = Color.TRANSPARENT
+  /** A ground that lets something through: the window has it already, except in the hole. */
+  private var holeGround = Color.TRANSPARENT
 
   private val replyMessenger = Messenger(object : Handler(Looper.getMainLooper()) {
     override fun handleMessage(msg: Message) = onReply(msg.what, msg.data)
@@ -274,15 +357,20 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
   /** Both in the frame that is about to be drawn, so there is never a hole without the card, or a card beyond its hole. */
   private val openBeforeDraw = ViewTreeObserver.OnPreDrawListener {
     val next = if (letOut) visiblePart ?: Rect(0, 0, width, height) else NOTHING
+    semantics.show(if (seen) next else NOTHING)
     if (next != opening) {
       opening = next
       surfaceView?.clipBounds = next
       cropLayer()
+      showVeil()
     }
+    // What is cut off of a card that changes meanwhile is a picture of it, and no older than a moment.
+    if (letOut && visiblePart != null) wantPicture()
     true
   }
 
   init {
+    addView(semantics, LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
     addView(veil)
   }
 
@@ -303,6 +391,8 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
       endSession()
       attempts = Attempts()
       refused = false
+      taken = null
+      forgetPicture()
       shown = next
       placeSurface(next)
       groundSurface()
@@ -313,11 +403,21 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
     shown = next
     if (previous.ground != next.ground) {
       // Not at every shade a card passes as it scrolls over the wallpaper: a new buffer each time would cost frames.
-      if (previous.ground.dark != next.ground.dark || Color.alpha(previous.ground.argb) != Color.alpha(next.ground.argb)) groundSurface()
-      if (mount?.drawn == true) veil.setBackgroundColor(next.ground.argb) else conceal()
-      sendToSession(MSG_GROUND, next.ground::writeTo)
+      // One that lets something through is painted here alone, and seldom another: with Chat's appearance.
+      if (previous.ground.dark != next.ground.dark || Color.alpha(previous.ground.argb) != Color.alpha(next.ground.argb) ||
+        Color.alpha(next.ground.argb) != 255) groundSurface()
+      if (mount?.drawn == true) {
+        groundVeil(next.ground.argb)
+        if (veilCovers) veil.setBackgroundColor(veilGround)
+        showVeil()
+      } else conceal()
+      if (previous.behindCard != next.behindCard) sendToSession(MSG_GROUND, next.behindCard::writeTo)
     }
     if (previous.project.paramsJson != next.project.paramsJson) sendData(next.project.paramsJson)
+    // Not for another shade of the ground alone, which a picture that is blurred or small does not tell.
+    if (previous.project.paramsJson != next.project.paramsJson || previous.ground.dark != next.ground.dark) pictureOutdated()
+    // A still card has no session to send any of it to: it is mounted once more for its new picture.
+    if (still && mount == null) maybeMount(force = false)
   }
 
   /** What [scenery] paints has changed, or this view has moved before it. */
@@ -338,6 +438,9 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
     scenery = null
     visiblePart = null
     concealed = false
+    still = false
+    taken = null
+    forgetPicture()
   }
 
   /**
@@ -347,11 +450,15 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
   override fun dispatchTouchEvent(event: MotionEvent): Boolean {
     val card = mount?.takeIf { letOut }
     if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+      // A picture in a list is touched like the rest of its row.
+      if (still) return false
       if (card == null) return true
       if (!opening.contains(event.x.toInt(), event.y.toInt())) return false
     }
     // What a card's window gave back had left the place where it began, and is no tap wherever it ends.
     if (card != null && !HandedOver.has(rootView, event)) card.touches.onTouch(event)
+    // Whatever the finger did to the card is done; a gesture handed over ends here as a cancel, with the finger still down.
+    if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) pictureOutdated()
     return super.dispatchTouchEvent(event)
   }
 
@@ -364,6 +471,12 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
   override fun onWindowVisibilityChanged(visibility: Int) {
     super.onWindowVisibilityChanged(visibility)
     if (visibility == View.VISIBLE && isAttachedToWindow && mount == null) maybeMount(force = true)
+  }
+
+  /** The user is back at the window whose card another one took, see [onTaken]. */
+  override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+    super.onWindowFocusChanged(hasWindowFocus)
+    if (hasWindowFocus && taken != null && mount == null && seen && isAttachedToWindow) maybeMount(force = true)
   }
 
   /** A view that was hidden gave its mount up; see [onFirstFrameDeadline]. */
@@ -392,6 +505,8 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
   /** Only the current mount may change this view; what any other one still sends is let go. */
   private fun onReply(what: Int, data: Bundle) {
     if (what == MSG_MOUNT_REPLY || what == MSG_FIRST_FRAME) ledger.hostHeard()
+    // Of a mount that is over, which is why this view waits.
+    if (what == MSG_FREE) return onFree(MountIdentity.from(data))
     val current = mount?.takeIf { it.identity == MountIdentity.from(data) }
     if (current == null) {
       data.surfacePackage()?.release()
@@ -400,11 +515,23 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
     }
     val ref = current.identity.presentationRef
     when (what) {
-      MSG_HOST_ACTION -> runCardAction(current, data)
+      MSG_HOST_ACTION -> {
+        pictureOutdated()
+        runCardAction(current, data)
+      }
       // A card that is hidden by now was touched before that.
       MSG_LONG_PRESS -> if (letOut) touches?.onLongPress()
-      MSG_TAP -> if (letOut) touches?.onTap()
+      MSG_CONTROLS -> {
+        val controls = data.getParcelableArrayList("controls", Bundle::class.java).orEmpty().map(CardControl::decode)
+        semantics.update(controls)
+        surfaceView?.importantForAccessibility = if (controls.isEmpty()) IMPORTANT_FOR_ACCESSIBILITY_AUTO else IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+      }
+      MSG_TAP -> {
+        pictureOutdated()
+        if (letOut) touches?.onTap()
+      }
       MSG_CONTENT_SIZE -> {
+        pictureOutdated()
         val density = resources.displayMetrics.density.coerceAtLeast(1f)
         fun size(key: String, tell: (Int) -> Unit) = data.getInt(key, 0).takeIf { it > 0 }?.let { tell(ceil(it / density).toInt()) }
         size("widthPx") { listener?.onContentWidth(ref, it) }
@@ -417,7 +544,90 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
         settleFailure(current, ledger::refused, code, message)
       }
       MSG_MOUNT_REPLY -> onMountReply(current, data)
+      MSG_TAKEN -> onTaken(current)
+      MSG_PICTURE -> onPicture(current, data)
+      // An answer to anything else this view sent, which only matters when the render host has the mount no more.
+      else -> when {
+        data.getBoolean("ignoredStale") -> onTaken(current)
+        !data.getBoolean("ok", true) && data.getString("code") == VIEW_NOT_MOUNTED -> onSessionGone(current)
+      }
     }
+  }
+
+  /**
+   * Another view shows the presentation now: the same Panel is on Home, in the list of Panels and in its detail. This
+   * one shows the card's picture, or leaves the space to its owner, until the user turns back to it ([onSeen],
+   * [onWindowFocusChanged]) or the other has let go ([onFree]).
+   */
+  private fun onTaken(current: Mount) {
+    val ref = current.identity.presentationRef
+    letGo(current)
+    taken = current.identity
+    if (picture == null) listener?.onWaiting(ref)
+  }
+
+  private fun onFree(lost: MountIdentity?) {
+    if (lost == null || lost != taken) return
+    taken = null
+    if (mount == null && seen && isAttachedToWindow) maybeMount(force = true)
+  }
+
+  /** The render host ended the session without this view's doing, as when its card was closed there. It is mounted again. */
+  private fun onSessionGone(current: Mount) {
+    letGo(current)
+    if (seen) scheduleMountRetry(REMOUNT_MS)
+  }
+
+  private fun onPicture(current: Mount, data: Bundle) {
+    current.pictureAsked = false
+    val copy = data.getParcelable("picture", Bitmap::class.java)
+    if (copy == null) {
+      // The card's window had no frame to copy at that moment.
+      if (++current.picturesFailed <= MAX_PICTURE_RETRIES && (still || concealed || visiblePart != null)) mainHandler.postDelayed(pictureSoon, PICTURE_RETRY_MS)
+      return
+    }
+    current.picturesFailed = 0
+    copy.prepareToDraw()
+    picture = copy
+    pictureOf = shown
+    showVeil()
+    if (!still) return
+    // All a still card is mounted for. Its owner has the card now, and the render host its memory back.
+    listener?.onMounted(current.identity.presentationRef, current.identity.key)
+    endSession()
+  }
+
+  /** What is seen of the card may be different from here on: its picture is taken anew once that has come to rest. */
+  private fun pictureOutdated() {
+    pictureAt = 0L
+    if (mount?.drawn != true) return
+    mainHandler.removeCallbacks(pictureSoon)
+    mainHandler.postDelayed(pictureSoon, PICTURE_SETTLE_MS)
+  }
+
+  /**
+   * The picture is seen in place of the card, or of a part of it. It is taken again when something is known to have
+   * changed the card since, and when it is old: a card may change by itself, or under a finger its own window has.
+   */
+  private fun wantPicture() {
+    if (mount?.drawn == true && (pictureAt == 0L || SystemClock.uptimeMillis() - pictureAt >= PICTURE_OLD_MS)) askForPicture()
+  }
+
+  private fun askForPicture() {
+    mainHandler.removeCallbacks(pictureSoon)
+    val current = mount?.takeIf { it.drawn && !it.pictureAsked } ?: return
+    current.pictureAsked = true
+    // From when it was asked for: what the card does after that is not in it.
+    pictureAt = SystemClock.uptimeMillis()
+    sendToSession(MSG_PICTURE) {}
+  }
+
+  private fun forgetPicture() {
+    mainHandler.removeCallbacks(pictureSoon)
+    picture = null
+    pictureOf = null
+    pictureAt = 0L
+    showVeil()
   }
 
   private fun onMountReply(current: Mount, data: Bundle) {
@@ -469,6 +679,9 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
       ledger.drawn(project, current.identity.key)
       receipts.send(NshReceipts.Event.DRAWN, project)
     }
+    // Once whatever the card plays as it comes in is over.
+    mainHandler.removeCallbacks(pictureSoon)
+    mainHandler.postDelayed(pictureSoon, if (still) STILL_SETTLE_MS else ENTRANCE_MS + PICTURE_SETTLE_MS)
     enter()
   }
 
@@ -478,7 +691,7 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
    */
   private fun enter() {
     val current = mount?.takeIf { it.drawn } ?: return
-    if (concealed) return
+    if (concealed || still) return
     val first = !current.entered
     current.entered = true
     if (scenery != null) groundSurface()
@@ -487,19 +700,37 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
     listener?.onMounted(current.identity.presentationRef, current.identity.key)
   }
 
-  /** What is behind a transparent ground is to be seen, unless [scenery] stands for it. */
+  /** What is behind a transparent ground is to be seen, unless [scenery] or the card's picture stands for it. */
   private fun conceal() {
     val ground = shown?.ground?.argb ?: return
     veil.animate().cancel()
-    veil.setBackgroundColor(ground)
+    groundVeil(ground)
+    veilCovers = true
+    veil.setBackgroundColor(veilGround)
     veil.alpha = 1f
-    veil.visibility = if (Color.alpha(ground) == 0 && scenery == null) GONE else VISIBLE
-    postInvalidateOnAnimation()
+    showVeil()
+  }
+
+  private fun groundVeil(ground: Int) {
+    val opaque = Color.alpha(ground) == 255
+    veilGround = if (opaque) ground else Color.TRANSPARENT
+    holeGround = if (opaque) Color.TRANSPARENT else ground
   }
 
   private fun unveil() {
     veil.animate().cancel()
-    veil.visibility = GONE
+    veilCovers = false
+    veil.background = null
+    veil.alpha = 1f
+    showVeil()
+  }
+
+  /** The veil is there for as long as it has something to draw, and drawn again whenever that has changed. */
+  private fun showVeil() {
+    val draws = if (veilCovers) Color.alpha(veilGround) != 0 || Color.alpha(holeGround) != 0 && !opening.isEmpty || scenery != null || picture != null
+    else picture != null && !opening.contains(0, 0, width, height)
+    veil.visibility = if (draws) VISIBLE else INVISIBLE
+    veil.invalidate()
     postInvalidateOnAnimation()
   }
 
@@ -509,9 +740,10 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
    */
   private fun reveal() {
     postInvalidateOnAnimation()
-    if (veil.visibility != VISIBLE) return
+    // A ground that is only painted in the hole is not there before the hole is, in the frame that comes now.
+    if (veil.visibility != VISIBLE && Color.alpha(holeGround) == 0) return unveil()
     veil.animate().alpha(0f).setStartDelay(STAND_IN_LEAVES_MS).setDuration(ENTRANCE_MS - STAND_IN_LEAVES_MS).setInterpolator(ENTRANCE_CURVE)
-      .withEndAction { veil.visibility = GONE }
+      .withEndAction(::unveil)
   }
 
   /**
@@ -709,15 +941,16 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
   }
 
   /**
-   * Paints the surface view's own layer, which lies below the card's, in an opaque ground or the [scenery]. The card's layer
+   * Paints the surface view's own layer, which lies below the card's, in the ground or the [scenery]. The card's layer
    * belongs to another process and can be gone or too small while the window still has the hole: when this view
-   * leaves the window, no veil is drawn any more, and the hole would show black.
+   * leaves the window, no veil is drawn any more, and the hole would show black. A ground that lets something through
+   * is painted nowhere else, see [Shown.behindCard].
    */
   private fun groundSurface() {
     val ground = shown?.ground?.argb ?: return
     val holder = surfaceView?.holder?.takeIf { surfaceReady } ?: return
     val canvas = holder.lockCanvas() ?: return
-    canvas.drawColor(if (Color.alpha(ground) == 255) ground else Color.TRANSPARENT, PorterDuff.Mode.SRC)
+    canvas.drawColor(ground, PorterDuff.Mode.SRC)
     scenery?.paint(canvas)
     holder.unlockCanvasAndPost(canvas)
   }
@@ -843,7 +1076,7 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
   private fun maybeMount(force: Boolean) {
     val target = shown ?: return
     val surfaceView = surfaceView ?: return
-    if (!surfaceReady || refused) return
+    if (!surfaceReady || refused || settled) return
     if (ledger.refused(target.project)) return refuse("PROJECT_REFUSED", "This build did not draw before")
     val lost = ledger.lost(target.project)
     if (lost != null) return listener?.onFailed(target.project.presentationRef, lost, null) ?: Unit
@@ -872,11 +1105,12 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
     val identity = MountIdentity(target.project.presentationRef, instanceId, ++mountCount)
     val next = Mount(identity).also { it.seen = seen }
     mount = next
+    taken = null
     ledger.sent(target.project, identity.key)
     awaitFirstFrame()
     val sent = send(MSG_MOUNT) {
       identity.writeTo(this)
-      target.ground.writeTo(this)
+      target.behindCard.writeTo(this)
       putBoolean(KEY_ON_SCREEN, next.seen)
       putBoolean(KEY_REPORTS_TOUCHES, touches != null)
       putString("artifactKey", target.project.artifactKey)
@@ -935,6 +1169,8 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
     mainHandler.removeCallbacks(firstFrameDeadline)
     shown?.let { ledger.released(it.project, current.identity.key) }
     mount = null
+    semantics.update(emptyList())
+    surfaceView?.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_AUTO
     conceal()
   }
 
@@ -955,8 +1191,8 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
 
   private fun send(messenger: Messenger, what: Int, fill: Bundle.() -> Unit): Boolean {
     val message = Message.obtain(null, what).apply {
-      // The session keeps the messenger it was mounted with; nothing else is answered.
-      if (what == MSG_MOUNT) replyTo = replyMessenger
+      // Picture replies go to the request's messenger, not the mount's event channel.
+      if (what == MSG_MOUNT || what == MSG_PICTURE) replyTo = replyMessenger
       data = Bundle().apply(fill)
     }
     return runCatching { messenger.send(message) }.onFailure { Log.w(TAG, "message $what was not sent: ${it.message}") }.isSuccess
@@ -981,5 +1217,14 @@ class NshGenUiHostView(context: Context) : FrameLayout(context) {
     private const val REMOUNT_MS = 200L
     private const val TURN_CHECK_MS = 500L
     private const val HOST_RECOVERY_CHECK_MS = 1_000L
+    private const val VIEW_NOT_MOUNTED = "VIEW_NOT_MOUNTED"
+    /** How long after the last thing that changed a card its picture is taken, so one is at hand when it is needed. */
+    private const val PICTURE_SETTLE_MS = 400L
+    /** A picture that is seen is taken again once it is older than this. */
+    private const val PICTURE_OLD_MS = 2_000L
+    /** What a card plays as it first comes in is over by then; a still picture is of the card at rest. */
+    private const val STILL_SETTLE_MS = 500L
+    private const val PICTURE_RETRY_MS = 250L
+    private const val MAX_PICTURE_RETRIES = 5
   }
 }

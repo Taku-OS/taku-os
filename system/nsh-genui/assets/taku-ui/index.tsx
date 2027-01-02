@@ -152,7 +152,7 @@ const InsideCard = context(false);
 
 export interface TakuSurfaceProps {
   children?: JSX.Element;
-  /** Around the content. By default none in the Feed, whose card already has it, and in a Panel, whose cards stand on its page. */
+  /** Around the content. By default none in the Feed and in Chat, whose card already has it, and in a Panel, whose cards stand on its page. */
   padding?: number;
   gap?: number;
   class?: string;
@@ -167,7 +167,7 @@ export function TakuSurface(props: TakuSurfaceProps): JSX.Element {
     <View
       class={`flex-1 text-foreground ${shownIn("chat", "panels", "feed", "inline") ? "" : "bg-background"} ${props.class ?? ""}`}
       style={{
-        padding: props.padding ?? token(shownIn("feed", "panels") ? "space-none" : "space-standard"),
+        padding: props.padding ?? token(shownIn("feed", "panels", "chat") ? "space-none" : "space-standard"),
         gap: props.gap ?? token("space-regular"),
       }}
     >
@@ -356,12 +356,12 @@ const cardEdge = () => ({ borderWidth: 1 / pixelRatio(), borderColor: token("sep
 const CARD_FILL = { default: "bg-card", accent: "bg-accent", subtle: "bg-muted" };
 const CARD_INK = { default: "text-foreground", accent: "text-accent-foreground", subtle: "" };
 
-/** One card. In the Feed, and inside another card, one without a tone keeps its content and draws no second frame. */
+/** One card. In the Feed, in Chat and inside another card, one without a tone keeps its content and draws no second frame. */
 export function TakuCard(props: TakuCardProps): JSX.Element {
   const inside = InsideCard();
   const groundOnAccent = OnAccent();
   const tone = () => props.tone ?? "default";
-  const framed = () => tone() !== "default" || (!inside && !shownIn("feed"));
+  const framed = () => tone() !== "default" || (!inside && !shownIn("feed", "chat"));
   // A part of a card has the corner that is concentric with the card's.
   const corner = inside ? "rounded-(--radius-medium-elements)" : "rounded-(--radius-cards-and-menus)";
   return (

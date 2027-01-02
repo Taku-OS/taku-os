@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 
 // Cards of automatic reminders exactly as the Home Feed receives them from the task service
-// (ConnectorFeed in system/assistant): the Feed agent's design example and a card it published.
+// (ConnectorFeed in system/assistant): a card that suggests an email reply and one that only dismisses.
 // The host test there fails when they differ from this file; this test checks what the
 // Home Feed's card root needs to render them.
 const cards = JSON.parse(readFileSync(new URL('./fixtures/connectorFeedCards.json', import.meta.url), 'utf8'));
@@ -11,7 +11,7 @@ const ID = /^rec\.connector\.[a-z][a-z0-9-]{1,39}\.[0-9a-f]{20}$/;
 // reply-email is the Home's FeedCard.Intent.ReplyEmail: Taku's reply sheet, only on these cards (CONTRACT.md).
 const INTENTS = {'ask-taku': ['prompt'], 'open-url': ['url'], 'open-app': ['package'], 'reply-email': ['app', 'threadId', 'to', 'subject', 'text'], dismiss: [], none: []};
 
-test('the fixture holds the design example and a published card', () => {
+test('the fixture holds a card with a suggested reply and one without', () => {
   assert.equal(cards.length, 2);
   assert.deepEqual(cards.map(card => card.source.app), ['Gmail', 'Gmail']);
 });
@@ -24,7 +24,8 @@ for (const card of cards) {
     assert.deepEqual(card.layout, {span: 'full', surface: 'card'});
     assert.equal(card.pinned, false);
     assert.ok(card.summary.length > 0 && card.summary.length <= 200);
-    assert.ok(Number.isFinite(card.rank) && card.rank > 1 && card.rank < 1.5);
+    // 1 + the Feed agent's score (0 to 1) + a small share of the time (FeedRank): the scale a conversation's card is on at 1.5.
+    assert.ok(Number.isFinite(card.rank) && card.rank > 1 && card.rank < 2.1);
     assert.ok(card.createdAt > 0 && card.expiresAt > card.createdAt);
     // The publication revision the Home's action frames and the reply sheet name (FeedEvent.revisionOf).
     assert.ok(Number.isInteger(card.revision) && card.revision > 0);

@@ -22,7 +22,10 @@ import java.util.function.LongSupplier;
  * A reconcile that fails (offline, say, after a switch was saved on the phone) is tried again after
  * {@link #POLL_MS}, then further apart each time, up to {@link #RECONCILE_MS}.
  * Every {@link #POLL_MS} it also tends the Feed cards: their time windows, the user's actions, and
- * tracked items due for another look.
+ * tracked items due for another look. Items with a card are then looked up in their own app when it
+ * is their turn, and at once when their app just reported something ({@link FeedAgent#recheck}), so a
+ * cancellation whose event never arrived still takes its card down. Every run it asks whether the
+ * device's time zone changed ({@link FeedAgent#followZone}).
  *
  * <p>The queue is read every {@link #POLL_MS} while a trigger is on as far as this device knows;
  * while none is, every {@link #IDLE_POLL_MS} and only if something listens (an app's reminders, or
@@ -46,6 +49,8 @@ final class ConnectorEvents {
     private int failures, reconcileFailures;
     /** Connected apps whose reminders are on, as of the last reconcile. */
     private Set<String> on = new TreeSet<>();
+    /** Apps that an event was read from in this run. */
+    private final Set<String> reported = new TreeSet<>();
 
     ConnectorEvents(Connectors connectors, ProactiveEvents events, FeedAgent agent, LongSupplier clock) {
         this.connectors = connectors;
@@ -81,6 +86,13 @@ final class ConnectorEvents {
     /** Timer hook: reconciles, tends, reads the queue and polls when it is time. Never throws, so the timer keeps running. */
     void run() {
         long now = clock.getAsLong();
+        reported.clear();
+        boolean tended = false;
+        try {
+            if (agent != null) agent.followZone();
+        } catch (Throwable failure) {
+            System.err.println("Time zone not followed: " + message(failure));
+        }
         if (connectors.takeReconcileSoon() || reconciledAt == 0 || now < reconciledAt || now - reconciledAt >= RECONCILE_MS) {
             reconciledAt = now;
             try {
@@ -100,6 +112,7 @@ final class ConnectorEvents {
                 lookedAt = now;
                 expecting = connectors.expectsEvents();
                 if (agent != null) agent.tend(events);
+                tended = true;
             }
             if (expecting || !on.isEmpty() || events.bound(ProactiveEventSources.CONNECTOR)) {
                 if (due(now)) {
@@ -120,9 +133,16 @@ final class ConnectorEvents {
         } catch (Throwable failure) {
             System.err.println("Connected apps not polled: " + message(failure));
         }
+        try {
+            // An app that just reported may have reported less than happened there; every tend looks anyway.
+            if (agent != null && !on.isEmpty() && (tended || !reported.isEmpty())) agent.recheck(reported, connectors::presence);
+        } catch (Throwable failure) {
+            System.err.println("Feed cards not checked at their source: " + message(failure));
+        }
     }
 
     private void publish(org.json.JSONObject event) throws Exception {
+        reported.add(event.optString("app"));
         try {
             events.connectorEvent(event);
         } catch (IllegalArgumentException malformed) {

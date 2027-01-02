@@ -818,6 +818,51 @@ public final class NativeBridgeRoutingTest {
     }
 
     /**
+     * The one read-only conversation that gets a picture from outside is the automatic reminders': the bridge
+     * lets its call through to the tool, marked, where FeedAgent.picture decides. Nothing else of it goes out,
+     * no other conversation's call does, and a caller cannot put the mark on.
+     */
+    private static void feedPicturePermissions(CodexAppServer server) throws Exception {
+        String thread = "feed-picture-thread", turn = "feed-picture-turn", other = "feed-picture-other", otherTurn = "feed-picture-other-turn";
+        java.util.function.Predicate<String> hidden = FeedTurns.hiddenThread;
+        int before = PhoneNativeTools.executions.get();
+        FeedTurns.hiddenThread = thread::equals;
+        try {
+            start(thread, turn);
+            start(other, otherTurn);
+            NativeBridge.setPhonePermission(thread, "readOnly");
+            NativeBridge.setPhonePermission(other, "readOnly");
+            JSONObject logo = new JSONObject().put("imageUrl", CARD_PAGE + "/logo.png").put("entity", "Park");
+            PhoneNativeTools.lastPicture = null;
+            NativeBridge.request(server, call(19300, thread, turn, "taku_phone.fetch_card_image", logo));
+            awaitReply(server, 19300);
+            check(server.replies.get(19300).getBoolean("success") && PhoneNativeTools.executions.get() == before + 1
+                    && PhoneNativeTools.lastPicture.optBoolean(NativeBridge.FEED_PICTURE) && NativeBridge.state(thread).getJSONArray("requests").length() == 0,
+                    "The automatic reminders' picture reaches the tool marked as theirs, with no card to answer");
+            JSONObject forged = call(19301, other, otherTurn, "taku_phone.fetch_card_image", logo);
+            forged.getJSONObject("params").put(NativeBridge.FEED_PICTURE, true);
+            NativeBridge.request(server, forged);
+            check(!server.replies.get(19301).getBoolean("success") && PhoneNativeTools.executions.get() == before + 1,
+                    "Another read-only conversation gets no picture, whatever mark its call carries");
+            NativeBridge.request(server, call(19302, thread, turn, "taku_phone__public_discussion", new JSONObject().put("query", "the quote Ada asked for")));
+            check(!server.replies.get(19302).getBoolean("success") && PhoneNativeTools.executions.get() == before + 1,
+                    "The automatic reminders send nothing else out");
+            NativeBridge.setPhonePermission(thread, "ask");
+            NativeBridge.request(server, call(19303, thread, turn, "taku_phone.fetch_card_image", logo));
+            JSONObject queued = NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
+            check(!server.replies.containsKey(19303) && !queued.has(NativeBridge.FEED_PICTURE), "Outside read-only the conversation asks, as every one does");
+            NativeBridge.respond(key(thread), new JSONObject().put("decision", "decline"));
+            check(!server.replies.get(19303).getBoolean("success") && PhoneNativeTools.executions.get() == before + 1, "Declining fetches nothing");
+        } finally {
+            FeedTurns.hiddenThread = hidden;
+            complete(thread, turn);
+            complete(other, otherTurn);
+            awaitCleanup();
+            PhoneNativeTools.executions.set(before);
+        }
+    }
+
+    /**
      * A tool that sends what the model wrote or chose (a query, a question, a web address) off the device is
      * never read-only: every turn carries the user's data. Only tools declared contained are observations, and
      * the ask card shows every argument that would leave, in full, or nothing is sent.
@@ -3165,6 +3210,7 @@ public final class NativeBridgeRoutingTest {
             localPaymentDoesNotWaitForUi(server);
             redditPhonePermissions(server);
             outboundPhonePermissions(server);
+            feedPicturePermissions(server);
             travelPhonePermissions(server);
             if (java.util.Arrays.asList(unused).contains("--calendar")) calendarPhonePermissions(server);
             start(THREAD,TURN);

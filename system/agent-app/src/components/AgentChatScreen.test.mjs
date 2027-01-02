@@ -49,7 +49,7 @@ await replaceModules(import.meta.url, [
     export const Keyboard = {addListener: subscription, dismiss() {}, isVisible: () => false};
     export const AccessibilityInfo = {addEventListener: subscription, isReduceMotionEnabled: async () => true};
     export const PanResponder = {create: () => ({panHandlers: {}})}, Alert = {alert() {}};
-    export const ToastAndroid = {SHORT: 0, show() {}};
+    export const ToastAndroid = {SHORT: 0, show() {}}, Linking = {openURL: async () => {}};
     export const useWindowDimensions = () => ({width: 412, height: 915, scale: 1, fontScale: 1}), useColorScheme = () => 'dark';
   `)],
   ['react-native-svg', mock(`

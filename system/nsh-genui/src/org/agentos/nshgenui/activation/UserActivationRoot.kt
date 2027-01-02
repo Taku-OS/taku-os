@@ -15,6 +15,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
+import org.agentos.genui.CardControl
 import org.agentos.genui.InlineRenderContract.LONG_PRESS_MS
 import org.agentos.genui.TapRecognizer
 import org.agentos.genui.UserActivation
@@ -69,8 +70,27 @@ internal class UserActivationRoot(context: Context) : FrameLayout(context) {
     private val latest = AtomicReference<UserActivation?>(null)
     private var activations = 0L
     private var confirmKeyDown = KeyEvent.KEYCODE_UNKNOWN
+    val controls = CardControls(this)
+    var onControls: ((List<CardControl>) -> Unit)? = null
+    // Animated cards may draw every frame. Coalesce semantic snapshots while preserving
+    // the per-frame activation watcher and a final refresh when animation stops.
+    private val refreshControls = Runnable {
+        if (isAttachedToWindow && accessibility?.isEnabled == true) onControls?.let(controls::refresh)
+    }
+    private var lastSnapshot = -100L
+    private fun updateControls() {
+        if (onControls == null || handler?.hasCallbacks(refreshControls) == true) return
+        val now = SystemClock.uptimeMillis()
+        val delay = lastSnapshot + 100L - now
+        lastSnapshot = now + delay.coerceAtLeast(0L)
+        if (delay > 0) postDelayed(refreshControls, delay) else refreshControls.run()
+    }
+    private val accessChanged = AccessibilityManager.AccessibilityStateChangeListener { invalidate() }
     private val watchBeforeDraw = ViewTreeObserver.OnPreDrawListener {
-        if (accessibility?.isEnabled == true) watchAccessibilityClicks(this)
+        if (accessibility?.isEnabled == true) {
+            watchAccessibilityClicks(this)
+            updateControls()
+        }
         true
     }
 
@@ -206,10 +226,13 @@ internal class UserActivationRoot(context: Context) : FrameLayout(context) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        accessibility?.addAccessibilityStateChangeListener(accessChanged)
         viewTreeObserver.addOnPreDrawListener(watchBeforeDraw)
     }
 
     override fun onDetachedFromWindow() {
+        accessibility?.removeAccessibilityStateChangeListener(accessChanged)
+        removeCallbacks(refreshControls)
         viewTreeObserver.removeOnPreDrawListener(watchBeforeDraw)
         stopHold()
         touched = emptyList()
@@ -220,6 +243,7 @@ internal class UserActivationRoot(context: Context) : FrameLayout(context) {
     override fun onRequestSendAccessibilityEvent(child: View, event: AccessibilityEvent): Boolean {
         // A view announces that its semantics changed, which may come without a new frame.
         watchAccessibilityClicks(child)
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) postInvalidateOnAnimation()
         return super.onRequestSendAccessibilityEvent(child, event)
     }
 

@@ -1365,6 +1365,87 @@ final class Connectors {
         }
     }
 
+    /**
+     * How an app is asked whether one item of it still stands: {@code tool} reads the item by its ID, given as the
+     * first of {@code idArguments} the tool's schema names, plus those of {@code arguments} it names. The item is gone
+     * when the answer holds it with {@code goneField} equal to {@code goneValue}.
+     */
+    record SourceCheck(String tool, List<String> idArguments, JSONObject arguments, String goneField, String goneValue) {}
+
+    /**
+     * Apps whose items automatic reminders look up again while a card shows them ({@link FeedAgent#recheck}): a
+     * cancellation reaches the phone as one event per item, and when several are cancelled together not every one
+     * arrives. Google Calendar answers a cancelled or deleted event with {@code status: "cancelled"}.
+     */
+    static final Map<String, SourceCheck> SOURCE_CHECKS = new LinkedHashMap<>();
+    static {
+        try {
+            SOURCE_CHECKS.put("google-calendar", new SourceCheck("GOOGLECALENDAR_EVENTS_GET", List.of("event_id", "eventId"),
+                    new JSONObject().put("calendar_id", "primary"), "status", "cancelled"));
+        } catch (Exception impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    /** What an item's own app says of it now ({@link #presence}). */
+    enum Presence { THERE, GONE, UNKNOWN }
+
+    /**
+     * Whether {@code app}'s item {@code id} still stands there, read with the app's own read tool under the
+     * permission the user gave reads: an app whose read permission is not "allow" is not asked. Only the app's plain
+     * word that the item is cancelled counts as {@link Presence#GONE}. A read that fails, also with "not found" (the
+     * item may be in another calendar than the one asked), an answer without the item, and an app with no
+     * {@link #SOURCE_CHECKS} entry are {@link Presence#UNKNOWN}, and nothing is done about them.
+     */
+    Presence presence(String appId, String id) {
+        SourceCheck check = SOURCE_CHECKS.get(appId);
+        App app = find(appId);
+        if (check == null || app == null || id.isEmpty()) return Presence.UNKNOWN;
+        try {
+            JSONObject schema = tool(app, check.tool()).optJSONObject("inputParameters");
+            JSONObject properties = schema == null ? null : schema.optJSONObject("properties");
+            String name = null;
+            for (String candidate : check.idArguments()) if (properties != null && properties.has(candidate)) { name = candidate; break; }
+            if (name == null) return Presence.UNKNOWN;
+            JSONObject arguments = new JSONObject();
+            for (java.util.Iterator<String> keys = check.arguments().keys(); keys.hasNext(); ) {
+                String key = keys.next();
+                if (properties.has(key)) arguments.put(key, check.arguments().get(key));
+            }
+            JSONObject result = execute(app, check.tool(), arguments.put(name, id), false, "");
+            if (!result.optBoolean("successful")) return Presence.UNKNOWN;
+            JSONObject found = named(result.opt("data"), id);
+            if (found == null) return Presence.UNKNOWN;
+            return check.goneValue().equals(found.optString(check.goneField())) ? Presence.GONE : Presence.THERE;
+        } catch (Exception unavailable) {
+            return Presence.UNKNOWN;
+        }
+    }
+
+    /** The object in a read tool's answer (which may be JSON text) whose {@code id} is {@code id}, breadth first; null when none is. */
+    static JSONObject named(Object data, String id) {
+        Object root = data;
+        if (data instanceof String text) {
+            try {
+                root = new org.json.JSONTokener(text).nextValue();
+            } catch (Exception notJson) {
+                return null;
+            }
+        }
+        java.util.ArrayDeque<Object> queue = new java.util.ArrayDeque<>();
+        queue.add(root);
+        for (int visited = 0; !queue.isEmpty() && visited < 400; visited++) {
+            Object value = queue.poll();
+            if (value instanceof JSONObject object) {
+                if (id.equals(object.optString("id"))) return object;
+                for (java.util.Iterator<String> keys = object.keys(); keys.hasNext(); ) queue.add(object.opt(keys.next()));
+            } else if (value instanceof JSONArray array) {
+                for (int index = 0; index < array.length() && index < 50; index++) queue.add(array.opt(index));
+            }
+        }
+        return null;
+    }
+
     /** An entry's few fields worth judging it by (who, when, what), each text cut to {@link #DETAIL_TEXT}. */
     private static JSONObject brief(JSONObject entry) throws Exception {
         JSONObject out = new JSONObject();
@@ -1469,7 +1550,7 @@ final class Connectors {
         if (category != null) {
             synchronized (stateLock) {
                 JSONObject state = readReminders(account);
-                String today = java.time.LocalDate.now(java.time.ZoneId.systemDefault()).toString();
+                String today = java.time.LocalDate.now(DeviceZone.current()).toString();
                 JSONObject filtered = state.optJSONObject("filtered");
                 if (filtered == null || !today.equals(filtered.optString("day"))) filtered = new JSONObject().put("day", today).put("counts", new JSONObject());
                 JSONObject counts = filtered.getJSONObject("counts");
@@ -1512,7 +1593,7 @@ final class Connectors {
             apps.put(row);
         }
         JSONObject filtered = state.optJSONObject("filtered");
-        String today = java.time.LocalDate.now(java.time.ZoneId.systemDefault()).toString();
+        String today = java.time.LocalDate.now(DeviceZone.current()).toString();
         JSONObject result = new JSONObject().put("apps", apps)
                 .put("filteredToday", filtered != null && today.equals(filtered.optString("day")) ? filtered.getJSONObject("counts") : new JSONObject());
         Reminders hooks = reminders;

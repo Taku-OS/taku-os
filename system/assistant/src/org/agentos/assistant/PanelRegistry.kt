@@ -106,7 +106,11 @@ internal class PanelRegistry(private val context: Context, private val runtime: 
      * Shows [project] on the panel [rawPanelId] names, once: the build it shows already changes nothing.
      * [replaces] is the [nshPanelVersion] the panel is to have; at any other a later version stays, and so
      * does the user's choice to have the panel no more.
+     * [originTurnId] is the turn of [originThreadId] that submitted the project, where one did: the record keeps
+     * the turn that made the panel as `createdTurnId` and the one that changed it last as `updatedTurnId`, so
+     * the conversation can show, under those answers, the way to the panel.
      */
+    @JvmOverloads
     @Throws(Exception::class)
     fun upsertNshPanel(
         rawPanelId: String,
@@ -114,6 +118,7 @@ internal class PanelRegistry(private val context: Context, private val runtime: 
         originThreadId: String,
         project: JSONObject,
         replaces: Long,
+        originTurnId: String = "",
     ): JSONObject {
         val rawSlug = rawPanelId.trim()
         val panelId = nshPanelUuid(rawSlug)
@@ -121,6 +126,7 @@ internal class PanelRegistry(private val context: Context, private val runtime: 
         val cleanTitle = rawTitle.trim().ifBlank { rawSlug.ifBlank { panelId } }
         val boundedTitle = cleanTitle.substring(0, cleanTitle.offsetByCodePoints(0, minOf(120, cleanTitle.codePointCount(0, cleanTitle.length))))
         val thread = originThreadId.trim().ifBlank { "nsh-genui" }
+        val turn = originTurnId.trim().takeIf { thread != "nsh-genui" && TURN_ID.matches(it) }
         val now = System.currentTimeMillis()
         val shown = nshReference(JSONObject().put("presentationRef", "panel:$panelId").put("slug", rawSlug), project).put("inPlaceOf", replaces)
         var changed = false
@@ -139,6 +145,9 @@ internal class PanelRegistry(private val context: Context, private val runtime: 
                 val existingThread = existing.optString("originThreadId", "")
                 val nextThread = if (thread != "nsh-genui") thread else existingThread.ifBlank { "nsh-genui" }
                 val nextSourceVersion = maxOf(existing.optLong("sourceVersion", 0L) + 1L, project.getLong("projectRevision"))
+                // The turns of a conversation the panel has left are no longer its own.
+                if (nextThread != existingThread) for (field in TURN_FIELDS) existing.remove(field)
+                if (turn != null) existing.put("updatedTurnId", turn)
                 existing
                     .put("originThreadId", nextThread)
                     .put("title", boundedTitle)
@@ -162,6 +171,7 @@ internal class PanelRegistry(private val context: Context, private val runtime: 
                     .put("createdAt", now)
                     .put("updatedAt", now)
                     .put("nshGenUi", shown)
+                    .apply { if (turn != null) put("createdTurnId", turn) }
             }
             store.put("panel_records", panelId, record)
             val rev = advance()
@@ -525,6 +535,10 @@ internal class PanelRegistry(private val context: Context, private val runtime: 
     }
     companion object {
         @JvmStatic fun get(context: Context): PanelRegistry = MatterRuntime.get(context).panels
+
+        private val TURN_FIELDS = arrayOf("createdTurnId", "updatedTurnId")
+        /** A turn's ID as the runtimes give them; anything else is not recorded. */
+        private val TURN_ID = Regex("[A-Za-z0-9_.:@-]{1,128}")
 
         @JvmStatic
         fun nshPanelUuid(rawPanelId: String): String {

@@ -29,6 +29,25 @@ object InlineRenderContract {
   const val MSG_LONG_PRESS = 13
   /** The user tapped the mounted card, which has the tap too. */
   const val MSG_TAP = 14
+  /** Optional [CardControl] snapshots and clicks, scoped to the same mount as the surface. */
+  const val MSG_CONTROLS = 15
+  const val MSG_CLICK_CONTROL = 16
+  /**
+   * Another view shows the presentation now, and this mount is over. One presentation has one session, which goes to
+   * whoever asked last: the same Panel is on Home, in the list of Panels and in its detail. The view that lost it
+   * mounts again when the user turns back to it, or at [MSG_FREE].
+   */
+  const val MSG_TAKEN = 17
+  /** The view that took the presentation in [MSG_TAKEN] has let go of it. Names the mount that was taken. */
+  const val MSG_FREE = 18
+  /**
+   * Asks for the mounted card as it looks now, and answers with it as `picture`, a bitmap no longer than
+   * [PICTURE_MAX_PX] pixels in all. The card's own layer lies below the app's window, where nothing of the window
+   * blurs, fades, scales or dissolves it; the app draws the picture wherever one of those is to happen.
+   * A host from before this does not answer, and the app goes without.
+   */
+  const val MSG_PICTURE = 19
+  const val PICTURE_MAX_PX = 2_400_000
 
   const val LONG_PRESS_MS = 500L
 

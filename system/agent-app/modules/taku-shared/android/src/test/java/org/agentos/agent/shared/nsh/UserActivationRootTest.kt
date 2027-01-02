@@ -12,9 +12,11 @@ import android.view.ViewConfiguration
 import android.view.ViewParent
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.TextView
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ScrollView
+import org.agentos.genui.CardControl
 import org.agentos.genui.UserActivation
 import org.agentos.nshgenui.activation.UserActivationRoot
 import org.junit.Assert.assertEquals
@@ -515,6 +517,33 @@ class UserActivationRootTest {
     key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SPACE)
     key(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SPACE, KeyEvent.FLAG_CANCELED)
     assertNull(root.takeActivation())
+  }
+
+  @Test fun aSegmentWithAChildLabelKeepsItsOwnBoundsAndClickAcrossWindows() {
+    val tab = FrameLayout(activity).apply {
+      addView(TextView(activity).apply { text = "Second" }, 100, 50)
+      isClickable = true
+      accessibilityDelegate = NshDelegate()
+    }
+    root.addView(tab, FrameLayout.LayoutParams(180, 80).apply { leftMargin = 120 })
+    settle()
+    val updates = mutableListOf<List<CardControl>>()
+    root.onControls = { updates.add(it) }
+    enableAccessibility()
+    nextFrame()
+    val control = updates.single().single()
+    assertEquals("Second", control.label)
+    assertEquals(120, control.bounds.left)
+    assertEquals(180, control.bounds.width())
+    assertEquals(control, CardControl.decode(control.encode()))
+    root.controls.click(control.id)
+    assertNotNull(seenByScript.single())
+    tab.visibility = View.INVISIBLE
+    nextFrame()
+    settle()
+    assertTrue(updates.last().isEmpty())
+    root.controls.click(control.id)
+    assertEquals(1, seenByScript.size)
   }
 
   @Test fun anAccessibilityClickIsAnActivationAlsoAfterNshReplacesItsDelegate() {

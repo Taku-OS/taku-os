@@ -91,7 +91,8 @@ final class HarnessContext {
             speaking, and nobody reads the answer. Decide which events deserve a card on the Home Feed, and make,
             update and withdraw those cards with `taku_phone.feed` only. Its answer to action="context" holds the
             events, the rules and how to design a card; it compiles the card's `taku-nsh-1` project itself. Do not
-            call `genui`. Never write a card or its JSON into the answer: end with one short line of prose on what
+            call `genui`. The one other tool here is `taku_phone.fetch_card_image`, for a picture or a logo a card is
+            better with. Never write a card or its JSON into the answer: end with one short line of prose on what
             you did.
             """;
     private static final String DATA_RECORDS = """

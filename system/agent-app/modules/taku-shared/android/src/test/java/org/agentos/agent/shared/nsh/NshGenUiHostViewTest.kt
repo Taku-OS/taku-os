@@ -9,6 +9,7 @@ import android.database.Cursor
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
@@ -21,12 +22,14 @@ import android.os.Message
 import android.os.Messenger
 import android.os.SystemClock
 import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.SurfaceControl
 import android.view.SurfaceControlViewHost.SurfacePackage
 import android.view.SurfaceView
 import android.view.View
 import android.widget.FrameLayout
 import android.window.InputTransferToken
+import org.agentos.genui.CardControl
 import org.agentos.genui.CardGround
 import org.agentos.genui.InlineRenderContract
 import org.agentos.genui.MountIdentity
@@ -172,7 +175,9 @@ class NshGenUiHostViewTest {
   private val ran = mutableListOf<String>()
   private val events = mutableListOf<String>()
 
-  private val ground = CardGround(dark = false, argb = 0xE6FFFFFF.toInt())
+  /** One nothing shows through, which the veil paints wherever it stands for the card; [glass] is Home's own over a wallpaper. */
+  private val ground = CardGround(dark = false, argb = 0xFFE6E6E6.toInt())
+  private val glass = CardGround(dark = false, argb = 0xE6FFFFFF.toInt())
   private val card = NshProject("feed:a", "key-1", "taku.sample", 1L, """{"n":1}""", buildId = "bld-1")
   private val mounts get() = sent.filter { it.what == MOUNT }
   private val releases get() = sent.filter { it.what == RELEASE }
@@ -320,6 +325,35 @@ class NshGenUiHostViewTest {
     settle()
     assertEquals(asked + 1, mounts.size)
     assertTrue(mounts.last().data.getBoolean(InlineRenderContract.KEY_ON_SCREEN))
+  }
+
+  @Test fun virtualClickOnlyTargetsAnExposedControlOfTheCurrentMount() {
+    val original = mounts.last()
+    val button = CardControl(12, "Confirm", "android.widget.Button", Rect(10, 40, 110, 80),
+      clickable = true, enabled = true, selected = false, checkable = false, checked = false)
+    fun announce() = reply(InlineRenderContract.MSG_CONTROLS, original) {
+      putParcelableArrayList("controls", arrayListOf(button.encode()))
+    }
+    announce()
+    pass(1)
+    host.viewTreeObserver.dispatchOnPreDraw()
+    val view = host.getChildAt(1) as CardAccessibility
+    val provider = view.accessibilityNodeProvider!!
+    fun click() = provider.performAction(button.id, AccessibilityNodeInfo.ACTION_CLICK, null)
+    assertEquals("Confirm", provider.createAccessibilityNodeInfo(button.id)!!.contentDescription)
+    assertTrue(click())
+    settle()
+    val request = sent.single { it.what == InlineRenderContract.MSG_CLICK_CONTROL }
+    assertEquals(MountIdentity.from(original.data), MountIdentity.from(request.data))
+    assertEquals(button.id, request.data.getInt("control"))
+    host.visiblePart = Rect(0, 100, 400, 300)
+    host.viewTreeObserver.dispatchOnPreDraw()
+    assertFalse(click())
+    showNext()
+    attach()
+    announce()
+    assertEquals(View.INVISIBLE, view.visibility)
+    assertFalse(click())
   }
 
   @Test fun aScriptActingWithoutATouchIsRefused() {
@@ -504,7 +538,8 @@ class NshGenUiHostViewTest {
       host.show(card, NshSurface.FEED, next)
       assertUnveiled("nothing covers it, not for a moment")
       settle()
-      assertEquals(next, CardGround.from(sent.last { it.what == GROUND }.data))
+      // The night's lets the wallpaper through: it is painted below the card, and the card's own window has none.
+      assertEquals(if (next == night) night.copy(argb = 0) else next, CardGround.from(sent.last { it.what == GROUND }.data))
       assertEquals("it stays as it is", listOf(before, ended), listOf(mounts.size, releases.size))
       assertTrue(cardSurface === surface)
       assertEquals("and is seen whole", whole, cardSurface.clipBounds)
@@ -532,7 +567,8 @@ class NshGenUiHostViewTest {
     settle()
     val shown = surfacePackage()
     attach(shown)
-    assertEquals(CardGround(dark = true, argb = tint), CardGround.from(mounts.last().data))
+    // A color that lets the blur through is painted below the card alone: the card's own window has none.
+    assertEquals(CardGround(dark = true, argb = 0), CardGround.from(mounts.last().data))
     val mount = mounts.last()
     val before = mounts.size
     val released = releases.size
@@ -543,7 +579,7 @@ class NshGenUiHostViewTest {
       ChatWindowGround.paint(activity.window, color)
       assertEquals(color, (activity.window.decorView.background as ColorDrawable).color)
       val sentGround = sent.last { it.what == GROUND }.data
-      assertEquals(CardGround(dark = true, argb = color), CardGround.from(sentGround))
+      assertEquals(CardGround(dark = true, argb = if (color == opaque) opaque else 0), CardGround.from(sentGround))
       assertEquals(MountIdentity.from(mount.data), MountIdentity.from(sentGround))
     }
     assertEquals("the card is not mounted again", before, mounts.size)
@@ -561,11 +597,66 @@ class NshGenUiHostViewTest {
   @Test fun aPreviewOfHomeInChatLooksAsHomeDoes() {
     ChatWindowGround.paint(activity.window, 0xFF121212.toInt())
     val window = 0xFF121212.toInt()
-    for (surface in listOf(NshSurface.PANELS, NshSurface.FEED)) for (chatDark in listOf(true, false)) for (systemDark in listOf(true, false)) {
-      assertEquals(CardGround(systemDark, window), surface.groundInChat(chatDark, systemDark))
+    for (chatDark in listOf(true, false)) for (systemDark in listOf(true, false)) {
+      assertEquals(CardGround(systemDark, window), NshSurface.FEED.groundInChat(chatDark, systemDark))
+      // A Panel stands on Home's ground, which Chat draws under its picture: not on the window's color.
+      assertEquals(CardGround(systemDark, 0), NshSurface.PANELS.groundInChat(chatDark, systemDark))
     }
     assertEquals(CardGround(dark = true, argb = window), NshSurface.CHAT.groundInChat(chatDark = true, systemDark = false))
     assertFalse(NshSurface.CHAT.groundInChat(chatDark = false, systemDark = true).dark)
+  }
+
+  /** Chat draws one frame around every card of its own, in the color of a reply, and the card's layer lies in a hole of both. */
+  @Test fun aCardOfTheChatStandsOnTheFrameChatDrawsAroundIt() {
+    // Light: Surface/600 on Surface/400. Dark: Surface/100 on the dark tint.
+    for ((window, frame, both) in listOf(Triple(0x3DFFFFFF, 0x7AFFFFFF, 0x9AFFFFFF.toInt()), Triple(0xE0000000.toInt(), 0x0FFFFFFF, 0xE2111111.toInt()))) {
+      ChatWindowGround.paint(activity.window, window)
+      assertEquals(Integer.toHexString(both), Integer.toHexString(NshSurface.CHAT.groundInChat(chatDark = false, systemDark = false, frame = frame).argb))
+      assertEquals("a preview of Home has no frame of Chat's", window, NshSurface.FEED.groundInChat(chatDark = false, systemDark = false, frame = frame).argb)
+    }
+    val solid = 0xFF121212.toInt()
+    assertEquals(solid, 0 over solid)
+    assertEquals(solid, solid over 0x3DFFFFFF)
+    assertEquals(0, 0 over 0)
+  }
+
+  /**
+   * What the window has around the card it has under the card too, and only the hole for the card takes it away. So a
+   * ground that lets something through is painted below the card, once, and by the veil where it covers the hole.
+   */
+  @Test fun aGroundThatLetsTheWindowThroughIsPaintedInTheHoleAlone() {
+    host.show(next, NshSurface.FEED, glass)
+    settle()
+    assertEquals("the card's own window has none, so its picture can lie on the window as that is", CardGround(dark = false, argb = 0), CardGround.from(mounts.last().data))
+    assertEquals("the frame around the card has it already", View.INVISIBLE, veil.visibility)
+
+    keepFrameTime()
+    attach()
+    nextFrame()
+    assertEquals("the card comes in from what it stands on", View.VISIBLE, veil.visibility)
+    veilDraws().let { drawn ->
+      assertEquals(glass.argb, drawn.ground)
+      assertEquals("where the hole is", whole, drawn.groundIn)
+    }
+    pass(1)
+    assertUnveiled("it is in")
+
+    picture(Color.RED)
+    host.concealed = true
+    nextFrame()
+    veilDraws().let { drawn ->
+      assertEquals("its picture lies on the window as that is", Color.RED, drawn.picture)
+      assertNull(drawn.ground)
+    }
+    assertEquals(0, (veil.background as ColorDrawable).color)
+
+    val before = sent.count { it.what == GROUND }
+    host.show(next, NshSurface.FEED, glass.copy(argb = 0xB3FFFFFF.toInt()))
+    settle()
+    assertEquals("another shade of it is nothing to the card's window", before, sent.count { it.what == GROUND })
+    host.show(next, NshSurface.FEED, ground)
+    settle()
+    assertEquals("one nothing shows through is the card's too", ground, CardGround.from(sent.last { it.what == GROUND }.data))
   }
 
   private fun outdated() = reply(MOUNT_REPLY) { putBoolean("ok", false); putString("code", InlineRenderContract.ARTIFACT_OUTDATED) }
@@ -699,7 +790,7 @@ class NshGenUiHostViewTest {
     assertSurfaceUntouched()
   }
   private fun assertUnveiled(why: String) {
-    assertEquals(why, View.GONE, veil.visibility)
+    assertEquals(why, View.INVISIBLE, veil.visibility)
     assertSurfaceUntouched()
   }
   private fun assertSurfaceUntouched() {
@@ -990,7 +1081,8 @@ class NshGenUiHostViewTest {
     val second = cardSurface as SurfaceView
     assertFalse(first === second)
     assertNull("the one before has left the window", first.parent)
-    assertEquals("only a surface and its veil", 2, host.childCount)
+    assertEquals("one surface, accessibility view and veil", 3, host.childCount)
+    assertTrue(host.getChildAt(1) is CardAccessibility)
     assertEquals("laid out without the parent's help", listOf(host.width, host.height), listOf(second.width, second.height))
     attach()
     assertEquals(listOf("mounted feed:b"), events)
@@ -1002,7 +1094,10 @@ class NshGenUiHostViewTest {
     assertUnveiled("which stays")
 
     host.clear()
-    assertEquals("nothing to show, and no hole in the window", listOf(veil), listOf(host.getChildAt(0)))
+    assertEquals(2, host.childCount)
+    assertTrue(host.getChildAt(0) is CardAccessibility)
+    assertEquals(View.INVISIBLE, host.getChildAt(0).visibility)
+    assertEquals("nothing to show, and no hole in the window", veil, host.getChildAt(1))
     listen()
     showNext()
     assertFalse("nor is it taken up again after a pause", cardSurface === second)
@@ -1436,6 +1531,204 @@ class NshGenUiHostViewTest {
     pass(1)
     assertEquals("feed:a", releases.last().data.getString("presentationRef"))
     assertEquals(1, shadowOf(activity.application).unboundServiceConnections.size)
+  }
+
+  private val pictures get() = sent.filter { it.what == InlineRenderContract.MSG_PICTURE }
+
+  /** The render service answering the request for the picture of the mounted card, all of it in [color]. */
+  private fun picture(color: Int) = reply(InlineRenderContract.MSG_PICTURE, pictures.last()) {
+    putBoolean("ok", true)
+    putParcelable("picture", Bitmap.createBitmap(40, 30, Bitmap.Config.ARGB_8888).apply { eraseColor(color) })
+  }
+
+  /** What the veil draws into the window: the picture it has of the card, by its color, and what it leaves free for the card's layer. */
+  private class Drawn(width: Int, height: Int) : Canvas(Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)) {
+    var picture: Int? = null
+    var over: Rect? = null
+    var leftFree: Rect? = null
+    override fun drawBitmap(bitmap: Bitmap, src: Rect?, dst: Rect, paint: Paint?) {
+      picture = bitmap.getPixel(0, 0)
+      over = Rect(dst)
+    }
+    override fun clipOutRect(rect: Rect): Boolean {
+      leftFree = Rect(rect)
+      return true
+    }
+    /** The ground it paints itself, where the window has none. */
+    var ground: Int? = null
+    var groundIn: Rect? = null
+    private var clip: Rect? = null
+    override fun clipRect(rect: Rect): Boolean = true.also { clip = Rect(rect) }
+    override fun drawColor(color: Int) {
+      ground = color
+      groundIn = clip
+    }
+  }
+  private fun veilDraws() = Drawn(host.width, host.height).also(veil::draw)
+
+  /** The blur under a menu, a card that dissolves and a page that is scaled down are all drawn by the window, which has no card in it. */
+  @Test fun aCardKeptOutOfSightIsSeenAsItsPicture() {
+    assertTrue("nobody needs one yet", pictures.isEmpty())
+    idle(Duration.ofSeconds(1))
+    assertEquals("one is at hand once the card has come to rest", MountIdentity.from(mounts.last().data), MountIdentity.from(pictures.single().data))
+    picture(Color.RED)
+    pass(1)
+    assertUnveiled("the card itself is seen")
+
+    host.concealed = true
+    nextFrame()
+    assertEquals(View.VISIBLE, veil.visibility)
+    val drawn = veilDraws()
+    assertEquals("in the window, where the card's layer is not", Color.RED, drawn.picture)
+    assertEquals("all of it", whole, drawn.over)
+    assertNull(drawn.leftFree)
+    assertNull("and its layer is cut off", leftOfTheLayer())
+    assertEquals("the same session", 1, mounts.size)
+
+    host.concealed = false
+    nextFrame()
+    assertUnveiled("back")
+    assertEquals(whole, leftOfTheLayer())
+  }
+
+  @Test fun aPictureThatMayBeOutOfDateIsTakenAgainWhenItIsSeen() {
+    idle(Duration.ofSeconds(1))
+    picture(Color.RED)
+    host.concealed = true
+    settle()
+    assertEquals("young enough", 1, pictures.size)
+    host.concealed = false
+    touch(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)
+    host.concealed = true
+    settle()
+    assertEquals("the user did something to the card", 2, pictures.size)
+    assertEquals("the one before it stands in meanwhile", Color.RED, veilDraws().picture)
+    picture(Color.BLUE)
+    assertEquals(Color.BLUE, veilDraws().picture)
+    idle(Duration.ofSeconds(5))
+    assertEquals("nothing asks while nothing changes", 2, pictures.size)
+  }
+
+  /** Chat blurs and fades its list under the title row and the composer; Home does under the status bar. */
+  @Test fun whatAnEdgeCutsOffOfACardIsItsPicture() {
+    idle(Duration.ofSeconds(1))
+    picture(Color.RED)
+    host.showRows(100, 200)
+    nextFrame()
+    assertEquals(Rect(0, 100, 400, 200), leftOfTheLayer())
+    assertEquals(View.VISIBLE, veil.visibility)
+    val drawn = veilDraws()
+    assertEquals("above and below what is sharp", Color.RED, drawn.picture)
+    assertEquals("where the card's own layer is", Rect(0, 100, 400, 200), drawn.leftFree)
+    host.showRows(-10, 900)
+    nextFrame()
+    assertUnveiled("all of the card is its layer again")
+  }
+
+  @Test fun aCardWithoutAPictureEndsAtItsEdgeAsBefore() {
+    host.showRows(100, 200)
+    nextFrame()
+    assertEquals(Rect(0, 100, 400, 200), leftOfTheLayer())
+    assertUnveiled("nothing to draw around it")
+    assertEquals("but one is asked for at once", 1, pictures.size)
+  }
+
+  /** A list of Panels shows each small: the layer of a card is neither scaled nor cut off by the tile around it. */
+  @Test fun aStillCardIsMountedForItsPictureAlone() {
+    events.clear()
+    host.still = true
+    nextFrame()
+    assertNull("nothing of its layer is seen", leftOfTheLayer())
+    assertTrue("not until the picture is there", events.isEmpty() && releases.isEmpty())
+    picture(Color.RED)
+    assertEquals(listOf("mounted feed:a"), events)
+    assertEquals("the render host has its memory back", MountIdentity.from(mounts.last().data), MountIdentity.from(releases.single().data))
+    assertEquals(Color.RED, veilDraws().picture)
+    idle(Duration.ofSeconds(20))
+    host.pageOnScreen = false
+    host.pageOnScreen = true
+    settle()
+    assertEquals("it needs no session any more", 1, mounts.size)
+    val at = SystemClock.uptimeMillis()
+    val down = MotionEvent.obtain(at, at, MotionEvent.ACTION_DOWN, 50f, 50f, 0)
+    assertFalse("a touch is its row's", host.dispatchTouchEvent(down))
+    down.recycle()
+
+    host.show(card.copy(paramsJson = """{"n":2}"""), NshSurface.FEED, ground)
+    settle()
+    assertEquals("new data is a new picture", 2, mounts.size)
+    assertEquals("""{"n":2}""", mounts.last().data.getString("paramsJson"))
+    assertEquals("the old one stands in", Color.RED, veilDraws().picture)
+    attach()
+    idle(Duration.ofSeconds(1))
+    picture(Color.BLUE)
+    assertEquals(Color.BLUE, veilDraws().picture)
+    assertEquals(2, releases.size)
+
+    host.still = false
+    settle()
+    assertEquals("live again", 3, mounts.size)
+  }
+
+  /** One presentation has one session: a Panel on Home loses it to the same Panel's detail in Chat, and was never told. */
+  @Test fun aCardAnotherViewTookComesBackWhenThatLetsGo() {
+    val lost = mounts.last()
+    reply(InlineRenderContract.MSG_TAKEN, lost)
+    assertEquals("its owner has the space meanwhile", listOf("waiting feed:a"), events)
+    assertVeiled("nothing of it is at hand")
+    idle(Duration.ofSeconds(30))
+    assertEquals("it does not take the card back from the view the user is at", 1, mounts.size)
+
+    reply(InlineRenderContract.MSG_FREE, lost)
+    assertEquals(2, mounts.size)
+    attach()
+    pass(20)
+    assertUnveiled("shown again")
+    assertEquals("waiting feed:a, mounted feed:a", events.joinToString())
+    reply(InlineRenderContract.MSG_FREE, lost)
+    assertEquals("only once", 2, mounts.size)
+  }
+
+  @Test fun aCardAnotherViewTookShowsItsPictureAndComesBackWithTheUser() {
+    idle(Duration.ofSeconds(1))
+    picture(Color.RED)
+    events.clear()
+    reply(InlineRenderContract.MSG_TAKEN)
+    assertTrue("nothing to tell its owner: the card is still seen", events.isEmpty())
+    assertEquals(Color.RED, veilDraws().picture)
+    host.onWindowFocusChanged(false)
+    settle()
+    assertEquals(1, mounts.size)
+    host.onWindowFocusChanged(true)
+    settle()
+    assertEquals("the user is back at this window", 2, mounts.size)
+    host.onWindowFocusChanged(true)
+    settle()
+    assertEquals(2, mounts.size)
+  }
+
+  @Test fun aCardThatIsNotSeenWaitsForTheUserAfterItIsFree() {
+    host.pageOnScreen = false
+    val lost = mounts.last()
+    reply(InlineRenderContract.MSG_TAKEN, lost)
+    reply(InlineRenderContract.MSG_FREE, lost)
+    assertEquals("nobody looks at it", 1, mounts.size)
+    host.pageOnScreen = true
+    settle()
+    assertEquals(2, mounts.size)
+  }
+
+  /** The render host ended the card for a reason of its own, as when the Agent closed it there. */
+  @Test fun aSessionTheRenderHostHasNoMoreIsMountedAgain() {
+    host.show(card.copy(paramsJson = """{"n":2}"""), NshSurface.FEED, ground)
+    settle()
+    reply(PUSH_DATA) { putBoolean("ok", false); putString("code", "VIEW_NOT_MOUNTED") }
+    idle(Duration.ofMillis(400))
+    assertEquals(2, mounts.size)
+    assertEquals("with what it shows now", """{"n":2}""", mounts.last().data.getString("paramsJson"))
+    reply(PUSH_DATA) { putBoolean("ok", true) }
+    idle(Duration.ofMillis(400))
+    assertEquals("any other answer is none to act on", 2, mounts.size)
   }
 
   private companion object {

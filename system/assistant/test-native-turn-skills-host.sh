@@ -36,6 +36,7 @@ mkdir -p "$task_out/classes"
  system/assistant/broker/org/agentos/lab/ProactiveEventStore.java \
  system/assistant/broker/org/agentos/lab/ProactiveDecisionCoordinator.java \
  system/assistant/broker/org/agentos/lab/ProactiveEvents.java \
+ system/assistant/broker/org/agentos/lab/DeviceZone.java \
  system/assistant/broker/org/agentos/lab/HarnessStore.java \
  system/assistant/broker/org/agentos/lab/AgentSkills.java \
  system/assistant/broker/org/agentos/lab/BuiltinSkillUpdate.java \

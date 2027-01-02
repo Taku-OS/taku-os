@@ -1,14 +1,14 @@
 [
   {
     "schema": "taku.feed-card/1",
-    "summary": "Ada asks for the revised quote before 5pm.",
+    "summary": "Acme needs the revised quote today, because it matters now.",
     "pinned": false,
     "source": {
       "app": "Gmail",
       "icon": "asset:feed/icons/sparkle-8.svg",
       "id": "agent"
     },
-    "expiresAt": 1797505200000,
+    "expiresAt": 1797559261000,
     "revision": 1,
     "layout": {
       "surface": "card",
@@ -31,39 +31,16 @@
         "artifactKey": "art-proj-1",
         "buildId": "bld-proj-1",
         "params": {
-          "app": "Gmail",
-          "quote": "Could you send the revised quote before 5pm? We split the $48k as design 30, build 18.",
-          "sender": "Ada Lovelace",
-          "due": {
-            "unit": "PM",
-            "label": "Due today",
-            "value": "5:00"
-          },
-          "suggestion": "Hi Ada, I'll send the revised quote by 4pm today.",
-          "parts": [
-            {
-              "label": "Design",
-              "detail": "$30k",
-              "value": 30
-            },
-            {
-              "tone": "brand",
-              "label": "Build",
-              "detail": "$18k",
-              "value": 18
-            }
-          ],
-          "received": "2:10 PM",
-          "headline": "Acme needs the revised quote",
+          "title": "Acme needs the revised quote today",
           "actions": {
             "go": {"label": "Reply"},
-            "open": {"label": "Open"}
+            "done": {"label": "Done"}
           }
         },
         "projectId": "proj-1"
       }
     },
-    "rank": 1.33797472861,
+    "rank": 1.81797472861,
     "id": "rec.connector.gmail.646473819d1a75e989ac",
     "actions": {
       "go": {
@@ -73,16 +50,13 @@
           "threadId": "18f0a1b2c3d4e5f6",
           "subject": "Re: Acme: revised quote today?",
           "to": "ada@example.com",
-          "text": "Hi Ada, I'll send the revised quote by 4pm today.",
+          "text": "Hi Ada, I'll send it by 4pm.",
           "type": "reply-email"
         }
       },
-      "open": {
-        "label": "Open",
-        "intent": {
-          "type": "open-url",
-          "url": "https://mail.google.com/mail/#all/18f0a1b2c3d4e5f6"
-        }
+      "done": {
+        "label": "Done",
+        "intent": {"type": "dismiss"}
       }
     }
   },
@@ -124,7 +98,7 @@
         "projectId": "proj-2"
       }
     },
-    "rank": 1.33797472861,
+    "rank": 1.81797472861,
     "id": "rec.connector.gmail.8428edd2c25cbf9ade16",
     "actions": {"done": {
       "label": "Done",

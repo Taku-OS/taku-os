@@ -1,5 +1,10 @@
 # Taku Home feed contract (`taku.feed-card/1`)
 
+Google Calendar automatic reminders may carry `displayTimeZone` (IANA) and `eventStartMillis` (epoch milliseconds).
+While the device zone differs, Home and `feed/list` show the local start when known and mark the previous summary
+with its publication zone. The pin follows the local time. This temporary display preserves the original publication,
+actions and project until the Feed agent republishes or the device returns to the previous zone.
+
 The feed is one pipeline with replaceable sources:
 
 ```text
@@ -45,7 +50,7 @@ pins/removals and preserves published cards and their management state.
   },
   "rank": 0.92,                          // higher first; ties keep source order
   "createdAt": 1793865600000,
-  "expiresAt": null,                     // optional epoch ms; expired cards are dropped
+  "expiresAt": null,                     // optional epoch ms; expired cards are dropped, see "Agent access"
   "pinned": false,                       // initial pin state requested by the source
   "summary": "Jack asked in #UIUX whether you can review the final mockups today.",
   "pin": {                               // compact representation used once pinned
@@ -283,6 +288,12 @@ the publisher knew of the removal (`removed` in `feed/get`) and says `restores:t
 publication it took the place of (`card.inPlaceOf`), absent for a publisher that named none and ignored in what is published.
 A restored or replaced card is no longer a leaving
 animation item, and appears at most once in the GUI and `feed/list` snapshot.
+
+A card leaves the screen, its pin included, at the moment of its `expiresAt`, which is also when `feed/list` leaves it out:
+Home waits for the earliest end among the cards it holds and looks again whenever it comes back to the foreground.
+From that moment `feed/pin`, `feed/action` and `feed/ask-taku` on it, and the buttons of a card still on its way out,
+answer `CARD_EXPIRED` and do nothing (a Memory invitation: `NOT_FOUND`). `feed/get`, `feed/remove`, `feed/unpin` and
+`feed/retract` still take it.
 
 `feed/list` returns `eventCursor` with the Feed snapshot, captured under the same
 repository lock. This cursor is the boundary for reading changes after that

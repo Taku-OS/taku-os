@@ -27,6 +27,7 @@ import org.agentos.genui.InlineRenderContract.KEY_REPORTS_TOUCHES
 import org.agentos.genui.InlineRenderContract.MOUNT_FAILED
 import org.agentos.genui.InlineRenderContract.MSG_CONTENT_SIZE
 import org.agentos.genui.InlineRenderContract.MSG_FIRST_FRAME
+import org.agentos.genui.InlineRenderContract.MSG_FREE
 import org.agentos.genui.InlineRenderContract.MSG_GROUND
 import org.agentos.genui.InlineRenderContract.MSG_HOST_ACTION
 import org.agentos.genui.InlineRenderContract.MSG_HOST_ACTION_REPLY
@@ -35,9 +36,13 @@ import org.agentos.genui.InlineRenderContract.MSG_MOUNT
 import org.agentos.genui.InlineRenderContract.MSG_MOUNT_ERROR
 import org.agentos.genui.InlineRenderContract.MSG_MOUNT_REPLY
 import org.agentos.genui.InlineRenderContract.MSG_ON_SCREEN
+import org.agentos.genui.InlineRenderContract.MSG_PICTURE
 import org.agentos.genui.InlineRenderContract.MSG_PUSH_DATA
 import org.agentos.genui.InlineRenderContract.MSG_RELAYOUT
 import org.agentos.genui.InlineRenderContract.MSG_RELEASE
+import org.agentos.genui.InlineRenderContract.MSG_TAKEN
+import org.agentos.genui.InlineRenderContract.MSG_CONTROLS
+import org.agentos.genui.InlineRenderContract.MSG_CLICK_CONTROL
 import org.agentos.genui.InlineRenderContract.MSG_TAP
 import org.agentos.genui.MountIdentity
 import org.agentos.genui.RenderTarget
@@ -52,15 +57,21 @@ import java.util.concurrent.ConcurrentHashMap
  * [SurfaceControlViewHost.SurfacePackage] to the embedding client's `SurfaceView.setChildSurfacePackage`.
  * Every message names its mount ([MountIdentity]) and every answer repeats it, so a view that has
  * moved on to another card can tell a late answer from its own.
+ *
+ * A presentation has one session, which the view that asks last gets. The view it is taken from is told
+ * ([MSG_TAKEN]) and again once it is free ([MSG_FREE]), see [Displaced]: it believed it was showing the card.
  */
 class InlineRenderService : Service() {
     private data class EmbeddedHost(
         val mount: MountIdentity,
         val host: SurfaceControlViewHost,
+        val root: UserActivationRoot,
         val session: RenderHostSession,
+        val replyTo: Messenger?,
     )
 
     private val embedded = ConcurrentHashMap<String, EmbeddedHost>()
+    private val displaced = Displaced<Messenger>()
     private val pendingActions = ConcurrentHashMap<String, NshHostReply>()
 
     private val handler = object : Handler(Looper.getMainLooper()) {
@@ -82,6 +93,8 @@ class InlineRenderService : Service() {
                 MSG_PUSH_DATA -> handlePushData(mount, data, msg.replyTo)
                 MSG_GROUND -> handleGround(mount, data, msg.replyTo)
                 MSG_ON_SCREEN -> handleOnScreen(mount, msg.replyTo)
+                MSG_CLICK_CONTROL -> mountedOrReply(msg.what, mount, msg.replyTo)?.root?.controls?.click(data.getInt("control"))
+                MSG_PICTURE -> handlePicture(mount, msg.replyTo)
                 MSG_RELEASE -> handleRelease(mount, msg.replyTo)
                 else -> replyError(msg.replyTo, msg.what, mount, "UNKNOWN_MESSAGE", "Unknown message ${msg.what}")
             }
@@ -134,8 +147,14 @@ class InlineRenderService : Service() {
             return
         }
 
-        // Release any previous mount for this presentationRef.
-        embedded.remove(presentationRef)?.let(::end)
+        // One session for this presentationRef. A view that mounts again has left its own; any other is told.
+        embedded.remove(presentationRef)?.let { previous ->
+            end(previous)
+            if (previous.replyTo != null && displaced.take(previous.mount, previous.replyTo, by = mount)) {
+                sendReply(previous.replyTo, MSG_TAKEN, previous.mount, Bundle())
+            }
+        }
+        displaced.has(mount)
 
         // NshView takes light or dark from its context, which would otherwise follow the system setting.
         val ground = CardGround.from(data)
@@ -208,10 +227,15 @@ class InlineRenderService : Service() {
             root.onLongPress = { sendReply(replyTo, MSG_LONG_PRESS, mount, Bundle()) }
             root.onTap = { sendReply(replyTo, MSG_TAP, mount, Bundle()) }
         }
+        root.onControls = { controls ->
+            sendReply(replyTo, MSG_CONTROLS, mount, Bundle().apply {
+                putParcelableArrayList("controls", ArrayList(controls.map { it.encode() }))
+            })
+        }
         root.addView(session.view, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         scvh.setView(root, width, height)
         RenderSessionRegistry.register(session)
-        val entry = EmbeddedHost(mount, scvh, session)
+        val entry = EmbeddedHost(mount, scvh, root, session, replyTo)
         embedded[presentationRef] = entry
 
         val mounted = session.mount(artifactDir, paramsJson, grantsJson)
@@ -219,6 +243,7 @@ class InlineRenderService : Service() {
         if (!mounted || surfacePkg == null) {
             embedded.remove(presentationRef)
             end(entry)
+            free(presentationRef)
             replyError(replyTo, MSG_MOUNT_REPLY, mount, MOUNT_FAILED, session.lastError ?: "SurfacePackage unavailable")
             return
         }
@@ -269,6 +294,16 @@ class InlineRenderService : Service() {
         sendReply(replyTo, MSG_ON_SCREEN, mount, Bundle().apply { putBoolean("ok", true) })
     }
 
+    private fun handlePicture(mount: MountIdentity, replyTo: Messenger?) {
+        val entry = mountedOrReply(MSG_PICTURE, mount, replyTo) ?: return
+        CardPicture.take(entry.root, handler) { picture ->
+            sendReply(replyTo, MSG_PICTURE, mount, Bundle().apply {
+                putBoolean("ok", picture != null)
+                if (picture != null) putParcelable("picture", picture)
+            })
+        }
+    }
+
     /** What [mount] shows, or null after answering that it has ended or was replaced. */
     private fun mountedOrReply(what: Int, mount: MountIdentity, replyTo: Messenger?): EmbeddedHost? {
         val entry = embedded[mount.presentationRef]
@@ -296,8 +331,17 @@ class InlineRenderService : Service() {
 
     private fun handleRelease(mount: MountIdentity, replyTo: Messenger?) {
         val current = embedded[mount.presentationRef]
-        if (current?.mount == mount && embedded.remove(mount.presentationRef, current)) end(current)
+        if (current?.mount == mount && embedded.remove(mount.presentationRef, current)) {
+            end(current)
+            free(mount.presentationRef)
+        }
+        displaced.leaves(mount)
         sendReply(replyTo, MSG_RELEASE, mount, Bundle().apply { putBoolean("ok", true) })
+    }
+
+    /** Nobody shows [presentationRef] any more: the views it was taken from may have it back. */
+    private fun free(presentationRef: String) {
+        for ((taken, view) in displaced.free(presentationRef)) sendReply(view, MSG_FREE, taken, Bundle())
     }
 
     private fun end(entry: EmbeddedHost) {

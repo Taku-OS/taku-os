@@ -46,7 +46,7 @@ compile_jvm "$work/classes" "$ANDROID_JAR:$work/nsh.jar" \
   "$module"/src/org/agentos/nshgenui/*.kt "$module"/src/org/agentos/nshgenui/activation/*.kt \
   system/agent-app/contract/genui/org/agentos/genui/*.kt
 "$JDK/bin/javac" --release 17 -cp "$JSON_JAR:$work/classes:$KOTLIN_LIB/kotlin-stdlib.jar" -d "$work/tests" $(find "$module/tests/host" -name '*.java')
-for test in CompiledArtifactsTest CompilerQuotasTest ProjectAssetsTest FirstFrameTest ContentHeightTest ContentWidthTest JsxSourceNormalizerTest TakuUiPropValidatorTest CardStatesTest MountedProjectsTest; do
+for test in CompiledArtifactsTest CompilerQuotasTest ProjectAssetsTest FirstFrameTest ContentHeightTest ContentWidthTest JsxSourceNormalizerTest TakuUiPropValidatorTest CardStatesTest MountedProjectsTest DisplacedTest; do
   "$JDK/bin/java" -cp "$work/tests:$work/classes:$JSON_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" "org.agentos.nshgenui.$test"
 done
 # The first frame and the height are told by classes of the runtime that are not public API.

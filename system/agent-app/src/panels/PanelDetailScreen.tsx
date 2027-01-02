@@ -1,9 +1,10 @@
 /**
  * Panel detail (Figma 3-2-1, node 1482:1473; 3-2-2, node 1725:4194): the panel's Home page —
- * wallpaper, title and the live card in their Home places — scaled into a 32 dp-cornered frame
- * between the title row and Open panel (Home, at this panel) / Edit with Taku. The More button opens
- * Rename / Delete over a blurred backdrop; Delete confirms first (3-3) and removes the panel from Home
- * and from the Panels list.
+ * Home's ground, title and the card in their Home places — scaled into a 32 dp-cornered frame
+ * between the title row and Open panel (Home, at this panel) / Edit with Taku. The page scrolls; an
+ * NSH card in it is its picture, and is used on Home. The panel's title is shown once, where Home
+ * shows it, so the title row only says what the page is. The More button opens Rename / Delete over a
+ * blurred backdrop; Delete confirms first (3-3) and removes the panel from Home and from the Panels list.
  */
 import React, {useCallback, useEffect, useState} from 'react';
 import {AppState, Pressable, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
@@ -57,7 +58,6 @@ export function PanelDetailScreen() {
   const detail = load.kind === 'ready' ? load.detail : null;
   const card = usePanelCard(detail?.panel ?? null);
   if (!fonts && !fontError) return <View style={styles.root}/>;
-  const title = detail?.panel.title || t('panelPreview');
   const headerBottom = insets.top + 64;
   const actionsBottom = insets.bottom + 16;
   // Figma 3-2-1: the page at the screen's proportions, as tall as the space between the title row
@@ -78,7 +78,7 @@ export function PanelDetailScreen() {
       </View>}
     </GlassBackdropHost>
     {!!message && <Text accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.error, styles.notice, {top: headerBottom}]}>{message}</Text>}
-    <PageHeader top={insets.top} title={detail ? title : ''} left={{icon: 'chevron', label: t('back'), onPress: back, testID: 'panel-back'}}
+    <PageHeader top={insets.top} title={detail ? t('panelPreview') : ''} left={{icon: 'chevron', label: t('back'), onPress: back, testID: 'panel-back'}}
       right={detail ? {icon: 'more', label: t('moreActions'), onPress: () => setMenu(true), testID: 'panel-more'} : undefined}/>
     {detail && <View style={[styles.actions, {bottom: actionsBottom}]}>
       <PillButton testID="panel-open" label={t('openPanel')} busy={opening} disabled={!detail.capabilities.canOpen} onPress={open} style={styles.grow}/>

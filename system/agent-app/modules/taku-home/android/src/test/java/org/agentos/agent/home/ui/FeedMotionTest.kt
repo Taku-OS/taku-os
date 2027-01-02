@@ -2,6 +2,7 @@ package org.agentos.agent.home.ui
 
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.ui.unit.IntOffset
+import org.agentos.agent.home.feed.CardSpan
 import org.agentos.agent.home.feed.FeedCard
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -25,6 +26,20 @@ class FeedMotionTest {
     val cards = listOf(card("a", "half"), card("b", "half", "control"), card("c", "half"), card("d", "half", "media"), card("e"))
     assertEquals(listOf("a", "b", "c|d", "e"), rows(cards).map { it.key })
     assertEquals(4, feedIndex(cards, "d"))
+  }
+
+  @Test fun aSquareFromAConnectorStandsBesideAnyOther() {
+    val reminder = FeedCard.parse(JSONObject("""
+      {"schema":"taku.feed-card/1","id":"rec.connector.gmail.646473819d1a75e989ac","source":{"id":"agent","app":"Gmail"},
+       "summary":"Acme needs the revised quote today.","layout":{"span":"half","surface":"card"},
+       "pin":{"label":"Gmail","icon":{"kind":"pixel","glyph":"bolt"}},
+       "ui":{"catalog":"taku-nsh-1","project":{"projectId":"proj-1","projectRevision":1,"artifactKey":"art-proj-1"}},
+       "actions":{"done":{"label":"Done","intent":{"type":"dismiss"}}}}
+    """), forcedSource = "agent")
+    assertEquals(CardSpan.HALF, reminder.span)
+    val stored = FeedCard.parse(JSONObject(reminder.json.toString()), forcedSource = "agent", allowLegacyRead = true)
+    assertEquals("as wide when Home reads it back", CardSpan.HALF, stored.span)
+    assertEquals(listOf("a|${reminder.id}", "e"), rows(listOf(card("a", "half"), stored, card("e"))).map { it.key })
   }
 
   private val arrivals = FeedArrivals()

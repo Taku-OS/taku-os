@@ -113,8 +113,7 @@ try:
     time.sleep(1)
     proof['drawn'] = wait_drawn(provider, second)
     nodes = ui('feed')
-    # The shell owns card gestures. Fabric descendants can be absent from the
-    # accessibility dump while Compose records the view into its graphics layer.
+    # The shell owns card gestures: the card as a whole is held, not something in it.
     target = next(n for n in nodes.iter('node') if n.get('content-desc') ==
                   'Integration test: ' + SUMMARY)
     subprocess.check_call(adb + ['emu', 'screenrecord', 'screenshot', str(out.resolve())])

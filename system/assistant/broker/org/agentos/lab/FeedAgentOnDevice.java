@@ -2,14 +2,13 @@ package org.agentos.lab;
 
 import java.io.File;
 import java.io.IOException;
-import java.time.ZoneId;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
 
 /**
  * {@link FeedAgent} on the phone: the Home Feed's provider reached via
- * {@code content call}, the NSH project compiler ({@link PhoneGenUi#build}), a new conversation on the
+ * {@code content call}, the NSH project compiler and its library ({@link PhoneGenUi#build}, {@link PhoneGenUi#library}), a new conversation on the
  * selected runtime, the system language and the device's time zone. Kept apart so that the agent's
  * rules and the cards are tested off the device.
  */
@@ -20,7 +19,20 @@ final class FeedAgentOnDevice {
     private FeedAgentOnDevice() {}
 
     static FeedAgent create(Connectors connectors) {
-        ConnectorFeed cards = new ConnectorFeed(DIRECTORY, FeedAgentOnDevice::call, PhoneGenUi::build, System::currentTimeMillis, ZoneId::systemDefault);
+        ConnectorFeed.Projects projects = new ConnectorFeed.Projects() {
+            @Override public JSONObject build(String presentationRef, JSONObject project) throws Exception {
+                return PhoneGenUi.build(presentationRef, project);
+            }
+
+            @Override public JSONObject files(JSONObject project) throws Exception {
+                return PhoneGenUi.projectFiles(project);
+            }
+
+            @Override public JSONObject library() throws Exception {
+                return PhoneGenUi.library();
+            }
+        };
+        ConnectorFeed cards = new ConnectorFeed(DIRECTORY, FeedAgentOnDevice::call, projects, System::currentTimeMillis, DeviceZone::current);
         return new FeedAgent(DIRECTORY, cards, new FeedAgent.Host() {
             @Override public String activeRuntime() {
                 return RuntimeManager.activeRuntimeId();
@@ -59,7 +71,7 @@ final class FeedAgentOnDevice {
             } catch (IOException unavailable) {
                 throw new IllegalStateException("EVENT_BUS_UNAVAILABLE");
             }
-        }, connectors::signedInAccount, FeedAgentOnDevice::language, System::currentTimeMillis, ZoneId::systemDefault);
+        }, connectors::signedInAccount, FeedAgentOnDevice::language, System::currentTimeMillis, DeviceZone::current);
     }
 
     /** One Home Feed method. {@link ConnectorFeed.Refused} when the Feed answered and said no; any other failure means it was not reached. */

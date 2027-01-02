@@ -59,7 +59,6 @@ def guide_examples():
 def projects():
     for app in sorted(EXAMPLES.glob('*/App.tsx')):
         yield app.parent.name, app.parent, None
-    yield 'feed-agent-example', None, java_text_block(BROKER / 'broker/org/agentos/lab/FeedAgent.java', 'EXAMPLE_SOURCE = """')
     yield 'connector-feed-test', None, java_text_block(BROKER / 'tests/org/agentos/lab/ConnectorFeedTest.java', 'String source = """')
     yield 'guide-examples', None, guide_examples()
     yield 'readme', None, re.search(r'```tsx\n(import .*?mount\(App\);\n)```', (LIBRARY / 'README.md').read_text(encoding='utf-8'), re.S).group(1)

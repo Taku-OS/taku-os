@@ -19,13 +19,13 @@ const color = (name: keyof typeof theme.cssVars.light, mode: "light" | "dark" = 
 
 describe("taku-ui", () => {
   test("has the version its package names", async () => {
-    const app = await show("chat");
+    const app = await show("inline");
     expect(app.texts()).toContain(`version ${manifest.version}`);
   });
 
   test("takes its colors from the design system in light and dark", async () => {
     for (const mode of ["light", "dark"] as const) {
-      const app = await show("chat", mode);
+      const app = await show("inline", mode);
       expect(app.texts()).toContain(`ink ${color("foreground", mode)}`);
       expect(app.viewStyle("id:ground")?.backgroundColor).toBe(color("card", mode));
       expect(app.viewStyle("label:Go")?.backgroundColor).toBe(color("accent", mode));
@@ -50,7 +50,7 @@ describe("taku-ui", () => {
   });
 
   test("a control does what it says, and nothing while disabled or loading", async () => {
-    const app = await show("chat");
+    const app = await show("inline");
     expect(app.enabled("label:Sending…")).toBe(false);
     expect(app.enabled("label:Off")).toBe(false);
     expect(app.viewStyle("label:Off")?.backgroundColor).toBe(color("fills-tag-background"));
@@ -62,7 +62,7 @@ describe("taku-ui", () => {
   });
 
   test("a field shows its error until it is right", async () => {
-    const app = await show("chat");
+    const app = await show("inline");
     expect(app.texts()).toContain("Enter a name");
     await app.type("label:Name", "Ada");
     expect(app.value("label:Name")).toBe("Ada");
@@ -70,7 +70,7 @@ describe("taku-ui", () => {
   });
 
   test("a dialog answers once, by its button or by going back", async () => {
-    const app = await show("chat");
+    const app = await show("inline");
     await app.press("label:Delete plan");
     await app.press("label:Delete");
     await app.press("label:Delete plan");
@@ -79,14 +79,14 @@ describe("taku-ui", () => {
   });
 
   test("a dialog that names no result can still be confirmed", async () => {
-    const app = await show("chat");
+    const app = await show("inline");
     await app.press("label:Save plan");
     await app.press("label:Confirm");
     expect(app.texts()).toContain("did saved");
   });
 
   test("sets text in the design system's faces, numbers in the display one", async () => {
-    const app = await show("chat");
+    const app = await show("inline");
     const { "font-sans": body, "font-display": display } = theme.cssVars.theme;
     expect(app.spanStyle("text:plain").fontFamily).toBe(body);
     for (const selector of ["text:¥8,000", "text:18:20", "label:Sleep, 7.2 h >> text:7.2", "text:$580"]) {
@@ -96,7 +96,7 @@ describe("taku-ui", () => {
 
   test("text without a color can be read on every ground", async () => {
     for (const mode of ["light", "dark"] as const) {
-      const app = await show("chat", mode);
+      const app = await show("inline", mode);
       expect(app.spanStyle("text:plain").color).toBe(color("foreground", mode));
       for (const said of ["on accent", "Gate changed", "Later"]) expect(app.spanStyle(`text:${said}`).color).toBe(color("accent-foreground", mode));
       expect(app.viewStyle("label:Navigate")?.backgroundColor).toBe(color("accent-foreground", mode));
@@ -105,7 +105,7 @@ describe("taku-ui", () => {
   });
 
   test("a card and all that stands on it follow a tone that changes", async () => {
-    const app = await show("chat");
+    const app = await show("inline");
     const looks = (title: string, ink: string, quiet: string, value: string, action: string) => {
       for (const said of ["Boarding", "Seat 14A"]) expect(app.spanStyle(`text:${said}`).color).toBe(title);
       expect(app.spanStyle("text:on changing card").color).toBe(ink);
@@ -129,7 +129,7 @@ describe("taku-ui", () => {
   });
 
   test("a pill and its text follow a tone that changes", async () => {
-    const app = await show("chat");
+    const app = await show("inline");
     const pill = "label:Washer, 12 min left";
     const looks = (ground: string, ink: string, first: string, inset: "space-regular" | "space-standard") => {
       expect(app.viewStyle(pill)?.backgroundColor).toBe(ground);
@@ -147,7 +147,7 @@ describe("taku-ui", () => {
   });
 
   test("a number and its unit stand on one line", async () => {
-    const app = await show("chat");
+    const app = await show("inline");
     const [value, unit] = [app.layout("text:¥8,000")!, app.layout("text:of ¥50,000")!];
     const baseline = (box: typeof value, size: "text-5xl" | "text-base") => box.y + box.height - (box.height - parseFloat(theme.cssVars.theme[size])) / 2;
     expect(Math.abs(baseline(value, "text-5xl") - baseline(unit, "text-base"))).toBeLessThan(6);
@@ -155,7 +155,7 @@ describe("taku-ui", () => {
   });
 
   test("a route mirrors its two ends", async () => {
-    const app = await show("chat");
+    const app = await show("inline");
     const [from, to] = [app.layout("text:PVG")!, app.layout("text:NRT")!];
     const card = app.layout("label:PVG Shanghai Pudong 18:20 T2 · D85 → NRT Tokyo Narita 21:27, 2h 7m, 12 min late, Seat 32A")!;
     const before = from.x + from.width / 2 - card.x;
@@ -168,7 +168,7 @@ describe("taku-ui", () => {
   });
 
   test("a flight is a card, a square and a line, each with all it says", async () => {
-    const app = await show("chat");
+    const app = await show("inline");
     const [card, tile] = [app.layout("id:flight")!, app.layout("id:tile")!];
     // The height Figma draws it with, give or take the leading of the text.
     expect(Math.abs(card.height - 233)).toBeLessThan(8);
@@ -183,14 +183,14 @@ describe("taku-ui", () => {
 
   test("what stands on a scene follows light and dark with it", async () => {
     for (const mode of ["light", "dark"] as const) {
-      const app = await show("chat", mode);
+      const app = await show("inline", mode);
       expect(app.spanStyle("text:on a scene").color).toBe(color("foreground", mode));
       for (const said of ["Sunset", "Today", "Air Canada", "23:00", "Nov 2 · Halifax", "13h 48m", "Nov 4 · Taipei", "14h"]) expect(app.spanStyle(`text:${said}`).color).toBe(color("labels-secondary", mode));
     }
   });
 
   test("a cell is a checkbox that answers over the touch target, and not while disabled", async () => {
-    const app = await show("chat");
+    const app = await show("inline");
     expect(app.accessibility("label:Mon run")?.checked).toBe("false");
     await app.press("label:Mon run");
     expect(app.accessibility("label:Mon run")?.checked).toBe("true");
@@ -200,14 +200,14 @@ describe("taku-ui", () => {
   });
 
   test("the cell that is now is told apart before it is checked", async () => {
-    const app = await show("chat");
+    const app = await show("inline");
     expect(app.spanStyle("text:Mon").color).toBe(color("foreground"));
     await app.press("label:Mon run");
     expect(app.spanStyle("text:Mon").color).toBe(color("accent-foreground"));
   });
 
   test("bars, rings and rows say their values", async () => {
-    const app = await show("chat");
+    const app = await show("inline");
     for (const label of ["Food ¥18,000, Rides 13", "Week", "Move, 36 %", "Sleep, 7.2 h", "Shopping"]) expect(app.count(`label:${label}`)).toBe(1);
     expect(app.texts()).toContain("Food ¥18,000");
     expect(app.count("label:Old gate C52 → New gate C48 From 1:40 pm, EK 801, 9 min walk")).toBe(1);
@@ -222,7 +222,7 @@ describe("taku-ui", () => {
   });
 
   test("content that arrives ends where it belongs", async () => {
-    const app = await show("chat");
+    const app = await show("inline");
     await app.wait(400);
     expect(app.shows("text:arrived")).toBe(true);
   });
@@ -231,6 +231,13 @@ describe("taku-ui", () => {
     const app = await show("feed");
     expect(app.layout("text:Outer")!.x).toBe(0);
     expect(app.layout("text:Gate changed")!.x).toBe(parseFloat(theme.cssVars.theme["space-regular"]));
+  });
+
+  test("in Chat the host frames the card as the Feed does, and the project draws neither frame nor inset", async () => {
+    const [chat, feed, alone] = [await show("chat"), await show("feed"), await show("inline")];
+    for (const said of ["Outer", "Gate changed"]) expect(chat.layout(`text:${said}`)!.x).toBe(feed.layout(`text:${said}`)!.x);
+    expect(chat.layout("text:Outer")!.x).toBe(0);
+    expect(alone.layout("text:Outer")!.x).toBeGreaterThan(parseFloat(theme.cssVars.theme["space-standard"]));
   });
 
   test("where the Feed draws no frame around it a card has an edge of one pixel, as there", async () => {
@@ -894,7 +901,7 @@ describe("taku-ui", () => {
 });
 
 describe("rows and small parts", () => {
-  const rows = (options: { colorScheme?: "light" | "dark"; locale?: string } = {}, what = "all") => open("./App.tsx", { platform: "android", height: 4800, ...options, host: { params: { surface: "chat", rows: what, entered: true } } });
+  const rows = (options: { colorScheme?: "light" | "dark"; locale?: string } = {}, what = "all") => open("./App.tsx", { platform: "android", height: 4800, ...options, host: { params: { surface: "inline", rows: what, entered: true } } });
   const length = (name: keyof typeof theme.cssVars.theme) => parseFloat(String(theme.cssVars.theme[name]));
 
   test("a row takes its form from what it is given", async () => {
@@ -1057,7 +1064,7 @@ describe("rows and small parts", () => {
 });
 
 describe("charts and media", () => {
-  const charts = (options: { colorScheme?: "light" | "dark" } = {}, what = "charts") => open("./App.tsx", { platform: "android", width: 380, height: 4800, ...options, host: { params: { surface: "chat", rows: what, entered: true } } });
+  const charts = (options: { colorScheme?: "light" | "dark" } = {}, what = "charts") => open("./App.tsx", { platform: "android", width: 380, height: 4800, ...options, host: { params: { surface: "inline", rows: what, entered: true } } });
   const length = (name: keyof typeof theme.cssVars.theme) => parseFloat(String(theme.cssVars.theme[name]));
   const middle = ({ x, width }: { x: number; width: number }) => x + width / 2;
   /** Presses the second of a pile where it is seen: at its right edge, as the one in front covers its middle. */
@@ -1168,7 +1175,7 @@ describe("charts and media", () => {
 });
 
 describe("what a model hands over that a card cannot use", () => {
-  const given = (what: string) => open("./App.tsx", { platform: "android", width: 380, height: 9600, host: { params: { surface: "chat", rows: what, entered: true } } });
+  const given = (what: string) => open("./App.tsx", { platform: "android", width: 380, height: 9600, host: { params: { surface: "inline", rows: what, entered: true } } });
   type Node = ReturnType<Awaited<ReturnType<typeof given>>["layoutTree"]>[number];
   const within = (node: Node): Node[] => [node, ...node.children.flatMap(within)];
   const named = (app: Awaited<ReturnType<typeof given>>, id: string) => app.layoutTree().flatMap(within).find((node) => node.testID === id)!;
@@ -1326,7 +1333,7 @@ describe("signs made of dots", () => {
 
   test("a card shows every one of them, in light and dark and on the brand color", async () => {
     for (const colorScheme of ["light", "dark"] as const) {
-      const app = await open("./App.tsx", { platform: "android", colorScheme, height: 4800, host: { params: { surface: "chat", signs: true } } });
+      const app = await open("./App.tsx", { platform: "android", colorScheme, height: 4800, host: { params: { surface: "inline", signs: true } } });
       expect(app.texts()).toContain("all signs");
       for (const name of DOT_SIGN_NAMES) for (const ground of ["page", "accent"]) expect(app.layout(`id:${ground} ${name}`)!.height).toBe(40);
       expect(app.layout("id:charged")!.height).toBe(64);

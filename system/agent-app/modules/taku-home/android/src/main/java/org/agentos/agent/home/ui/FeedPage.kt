@@ -223,6 +223,8 @@ fun FeedCardItem(card: FeedCard, controller: HomeController, backdrop: Backdrop?
   }
   CompositionLocalProvider(LocalCardConcealed provides (controller.isBehindMenu(card.id) || LocalCardConcealed.current)) {
     CardFrame(card, reported, { controller.repo.setHeight(card.id, it) }, backdrop, cardSizing(card), modifier, layer, leaving,
+      // A card whose body is a layer of its own is seen, as its picture, until the copy that dissolves has taken that.
+      hidden = { leaving && (card.project == null || controller.hasCopy(card.id)) },
       bodyWidth = width, onBodyWidth = { controller.repo.setWidth(card.id, it) },
       onPlaced = { controller.place(card.id, it) },
       lifted = { controller.isLifted(card.id) },
@@ -288,7 +290,7 @@ private fun rememberCardTouches(onTap: (() -> Unit)?, onLongPress: (() -> Unit)?
 @Composable
 fun CardFrame(
   card: FeedCard, bodyHeight: Float?, onBodyHeight: (Float) -> Unit, backdrop: Backdrop?, sizing: Modifier, modifier: Modifier = Modifier,
-  layer: GraphicsLayer = rememberGraphicsLayer(), leaving: Boolean = false,
+  layer: GraphicsLayer = rememberGraphicsLayer(), leaving: Boolean = false, hidden: () -> Boolean = { leaving },
   /** How wide the body of a control is, once it has said so. */
   bodyWidth: Float? = null, onBodyWidth: (Float) -> Unit = {},
   onPlaced: (Rect) -> Unit = {},
@@ -315,7 +317,7 @@ fun CardFrame(
       .then(sizing)
       .then(capsule?.frame ?: Modifier)
       .onGloballyPositioned { area = Rect(it.positionInRoot(), it.size.toSize()); onPlaced(area) }
-      .graphicsLayer { alpha = if (leaving) 0f else 1f }
+      .graphicsLayer { alpha = if (hidden()) 0f else 1f }
       .drawWithContent {
         layer.record { this@drawWithContent.drawContent() }
         if (!lifted()) drawLayer(layer)

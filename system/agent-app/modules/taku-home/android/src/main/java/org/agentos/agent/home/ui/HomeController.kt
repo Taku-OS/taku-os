@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.layer.GraphicsLayer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.android.awaitFrame
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -68,7 +69,7 @@ internal data class HomeWorkspaceTakeover(val screen: HomeWorkspaceScreen, val a
 private enum class WorkspaceRelease { Closing, Closed }
 
 @Stable
-class DustRun(val dissolve: DustDissolve) {
+class DustRun(val cardId: String, val dissolve: DustDissolve) {
   val progress = Animatable(0f)
 }
 
@@ -647,6 +648,9 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
   /** The widget block on page 0 (root coordinates): its long-press is not the layout menu (issue #32 H4). */
 
 
+  /** Whether the copy of [cardId] that dissolves is over the page. */
+  fun hasCopy(cardId: String) = dusts.any { it.cardId == cardId }
+
   /** The cards that leave next, and where each was seen last. */
   private val leavingTogether = LinkedHashMap<String, Rect?>()
 
@@ -666,11 +670,18 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
   private fun dissolve(cardId: String, from: Rect?, wait: Long) {
     val layer = layers[cardId]
     if (layer == null || from == null) { repo.commitLeave(cardId); return }
+    // A body that is an NSH project is a layer below the window, which no picture of the window has. Its view shows
+    // the picture it keeps of the card as soon as the card is leaving (LocalCardConcealed), from the frame drawn next.
+    val ownLayer = repo.card(cardId)?.project != null
     scope.launch {
       try {
+        if (ownLayer) repeat(2) { awaitFrame() }
         val bitmap = layer.toImageBitmap().asAndroidBitmap()
-        val run = DustRun(DustDissolve(bitmap, from, context.resources.displayMetrics.density))
+        val run = DustRun(cardId, DustDissolve(bitmap, from, context.resources.displayMetrics.density))
         dusts += run
+        // Such a card stays until its copy is there ([hasCopy]) and goes in the frame that shows the copy; the list
+        // closes after that frame, since what leaves a list fades out as it was drawn last.
+        if (ownLayer) repeat(2) { awaitFrame() }
         repo.commitLeave(cardId)
         delay(wait)
         run.progress.animateTo(1f, tween(DUST_MS, easing = LinearEasing))

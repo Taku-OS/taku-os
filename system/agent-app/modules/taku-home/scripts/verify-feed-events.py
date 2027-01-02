@@ -77,19 +77,24 @@ class Device:
         return frames
 
     def tap_text(self, label):
+        """Taps the node the screen names `label`: a card's own option or button is found by its name, never by a position."""
         deadline = time.monotonic() + 35
+        named = []
         while time.monotonic() < deadline:
             self.run("shell", "uiautomator", "dump", "/sdcard/feed-delivery-ui.xml", timeout=15)
             tree = ET.fromstring(self.run("shell", "cat", "/sdcard/feed-delivery-ui.xml"))
+            named = []
             for node in tree.iter("node"):
-                if label not in (node.get("text", ""), node.get("content-desc", "")):
+                names = (node.get("text", ""), node.get("content-desc", ""))
+                named.extend(name for name in names if name)
+                if label not in names:
                     continue
                 points = [int(value) for value in re.findall(r"\d+", node.get("bounds", ""))]
                 if len(points) == 4 and points[2] > points[0] and points[3] > points[1]:
                     self.run("shell", "input", "tap", str((points[0] + points[2]) // 2),
                              str((points[1] + points[3]) // 2))
                     return
-        raise AssertionError(f"The actual feed did not show {label!r}")
+        raise AssertionError(f"The actual feed did not show {label!r}; it named {named[:40]}")
 
 
 class EventStream:

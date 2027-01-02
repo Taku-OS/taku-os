@@ -59,6 +59,7 @@ class FeedPageTest {
   private var onScreen by mutableStateOf(true)
   private val feedList = LazyListState()
   private var scrim = 0f
+  private val rows = SharpRows()
 
   private fun publish(id: String, rank: Double, surface: String = "card") = repo.publishCard(JSONObject("""
     {"schema":"taku.feed-card/1","id":"$id","rank":$rank,"source":{"id":"agent","app":"Notes"},"summary":"$id",
@@ -87,7 +88,7 @@ class FeedPageTest {
     publish("b", 1.0)
     activity.get().setContent {
       TakuTheme {
-        CompositionLocalProvider(LocalPageOnScreen provides onScreen) {
+        CompositionLocalProvider(LocalPageOnScreen provides onScreen, LocalSharpRows provides rows) {
           FeedPage(repo.state.collectAsState().value, controller, null, feedList, 0.dp, 0.dp)
           CardMenu(controller, null, menuScrim(controller).value.also { scrim = it }, STATUS_BAR * density)
         }
@@ -121,6 +122,28 @@ class FeedPageTest {
     assertTrue("from where it was", tops.first() - before < 60f)
     assertEquals(16f, gap("new", "a"), 1f)
     assertEquals("past its place and back", 2f, tops.max() - tops.last(), 1f)
+  }
+
+  /**
+   * Under the status bar and behind the entry at the bottom Home draws the page again from what its window has of it,
+   * blurred. A card's own layer is not in the window: it ends at those rows, and its picture goes on from there.
+   */
+  @Test fun aCardEndsWhereHomeDrawsOverThePage() {
+    val root = views(activity.get().window.decorView).first { it is RootForTest }
+    val host = hosts().minBy { IntArray(2).also(it::getLocationInWindow)[1] }
+    val top = IntArray(2).also(host::getLocationInWindow)[1] - IntArray(2).also(root::getLocationInWindow)[1]
+    fun part(): Rect? { repeat(3) { frame() }; return host.visiblePart }
+    assertNull("nothing is drawn over it", part())
+
+    rows.top = top + 40f
+    assertEquals(Rect(0, 40, host.width, host.height), part())
+    rows.bottom = root.height - (top + 100f)
+    assertEquals("between the two", Rect(0, 40, host.width, 100), part())
+    rows.top = top + host.height + 10f
+    assertTrue("all of it is under the blur", part()!!.isEmpty)
+    rows.top = 0f
+    rows.bottom = 0f
+    assertNull(part())
   }
 
   /** Its surface would show through the holes of the cards below, which look empty then. */

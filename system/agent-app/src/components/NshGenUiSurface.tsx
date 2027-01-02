@@ -1,7 +1,7 @@
-import React, {useMemo, useState} from 'react';
+import React, {createContext, useContext, useMemo, useRef, useState} from 'react';
 import {StyleSheet, Text, View} from 'react-native';
 import {requireNativeView} from 'expo';
-import {useChatAppearance} from '../chat/chatTheme';
+import {chatColors, colorArgb, themedStyles, useChatAppearance} from '../chat/chatTheme';
 import type {NshProjectRef} from '../model/nshGenUi';
 
 type NativeSurfaceProps = {
@@ -15,7 +15,16 @@ type NativeSurfaceProps = {
   grantsJson: string;
   /** Chat's own appearance; what the card stands on is decided natively, by `surfaceKind`. */
   chatDark: boolean;
+  /** The color of the frame around a card of the chat (#AARRGGBB as a number), which the card stands on; 0 for none. */
+  frameColor: number;
+  /** The card as its picture, drawn inside this window; see NshGenUiHostView.still. */
+  still: boolean;
+  /** Something lies over the conversation and blurs it: the card is its picture there, which is blurred with the rest. */
+  concealed: boolean;
+  /** A long press on the card is the conversation's, and presses nothing in the card. */
+  reportsLongPress: boolean;
   style?: object;
+  onCardLongPress?: (event: {nativeEvent: {presentationRef?: string}}) => void;
   onMountStatus?: (event: {nativeEvent: {status?: string; code?: string; message?: string}}) => void;
   onContentSize?: (event: {nativeEvent: {height?: number; presentationRef?: string}}) => void;
 };
@@ -27,6 +36,19 @@ const NativeSurface: React.ComponentType<NativeSurfaceProps> | null = (() => {
     return null;
   }
 })();
+
+type ViewHandle = React.ComponentRef<typeof View>;
+
+/** Whether a menu or a sheet lies over the conversation, which blurs under it. */
+export const ChatCardsConcealed = createContext(false);
+/** What a long press on a card of the chat opens: given the card's frame and what it says in words. */
+export const ChatCardLongPress = createContext<((frame: ViewHandle, text: string) => void) | null>(null);
+
+/**
+ * The frame of a card in Chat (TAKU-618): 380 of 412 wide between the conversation's gutters, corners of 24, on the
+ * ground of a reply, with the Feed card's inset. The project draws what is in it and no frame of its own.
+ */
+export const CHAT_CARD_FRAME = {radius: 24, inset: 12};
 
 const MIN_HEIGHT = 80;
 /**
@@ -43,14 +65,21 @@ export function NshGenUiSurface({
   height = 360,
   fallbackText,
   compileState,
+  still = false,
 }: {
   project: NshProjectRef | null;
   surface: 'chat' | 'panels' | 'feed';
   height?: number;
   fallbackText?: string;
   compileState?: 'queued' | 'compiling' | 'compiled' | 'failed' | 'cancelled' | 'superseded';
+  /** Shown small in a frame that scales it and cuts it off, which only a picture of the card can be. Nothing in it is touched. */
+  still?: boolean;
 }) {
   const appearance = useChatAppearance();
+  const inChat = surface === 'chat';
+  const frame = useRef<ViewHandle>(null);
+  const concealed = useContext(ChatCardsConcealed) && inChat;
+  const onLongPress = useContext(ChatCardLongPress);
   const [mount, setMount] = useState<{key: string; status: 'waiting' | 'mounted' | 'failed'; error?: string} | null>(null);
   const [measured, setMeasured] = useState<{key: string; height: number} | null>(null);
   const paramsJson = useMemo(() => JSON.stringify(project?.params ?? {}), [project?.params]);
@@ -81,7 +110,7 @@ export function NshGenUiSurface({
   }
 
   return (
-    <View style={styles.container} testID={`nsh-genui-${project.projectId}`}>
+    <View ref={frame} style={inChat ? chatStyles.frame : styles.container} testID={`nsh-genui-${project.projectId}`}>
       {NativeSurface && mountStatus !== 'failed' ? <>
         <NativeSurface
           presentationRef={project.presentationRef}
@@ -93,6 +122,11 @@ export function NshGenUiSurface({
           paramsJson={paramsJson}
           grantsJson="{}"
           chatDark={appearance === 'dark'}
+          frameColor={inChat ? colorArgb(chatColors.assistantBubble) : 0}
+          still={still}
+          concealed={concealed}
+          reportsLongPress={inChat && !!onLongPress}
+          onCardLongPress={() => { if (frame.current) onLongPress?.(frame.current, readableFallback); }}
           style={[styles.nativeSurface, {height: resolvedHeight}]}
           onMountStatus={(e) => {
             const {status, message, code} = e.nativeEvent;
@@ -112,7 +146,7 @@ export function NshGenUiSurface({
           }}
         />
         {/* The native view stays mounted under it: it is the one that mounts the project again. */}
-        {mountStatus === 'waiting' && <View style={StyleSheet.absoluteFill}>{compiling}</View>}
+        {mountStatus === 'waiting' && <View style={[StyleSheet.absoluteFill, inChat && chatStyles.over]}>{compiling}</View>}
       </> : (
         <View style={styles.fallbackCard}>
           <Text style={styles.fallbackText}>
@@ -123,6 +157,17 @@ export function NshGenUiSurface({
     </View>
   );
 }
+
+const chatStyles = themedStyles(() => StyleSheet.create({
+  frame: {
+    borderRadius: CHAT_CARD_FRAME.radius,
+    padding: CHAT_CARD_FRAME.inset,
+    backgroundColor: chatColors.assistantBubble,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: chatColors.cardOutline,
+  },
+  over: {margin: CHAT_CARD_FRAME.inset},
+}));
 
 const styles = StyleSheet.create({
   container: {

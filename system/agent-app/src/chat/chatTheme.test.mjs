@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {applyChatAppearance, chatBlur, chatColors, themed, themedStyles} from './chatTheme.ts';
+import {applyChatAppearance, chatBlur, chatColors, colorArgb, themed, themedStyles} from './chatTheme.ts';
 
 test('every chat surface follows a switch to Light and back', () => {
   let builds = 0;
@@ -40,4 +40,13 @@ test('the two Task status hues are the wireframe’s on Dark and stay readable o
   try {
     for (const ratio of read()) assert.ok(ratio >= 4.5, `Light: ${ratio.toFixed(2)}:1`);
   } finally { applyChatAppearance('dark'); }
+});
+
+test('a color goes to a native view as the number Android reads', () => {
+  assert.equal(colorArgb('rgba(255,255,255,0.48)') >>> 0, 0x7AFFFFFF);
+  assert.equal(colorArgb('rgba(0,0,0,0.06)') >>> 0, 0x0F000000);
+  assert.equal(colorArgb('rgba(32, 32, 32, 0.64)') >>> 0, 0xA3202020);
+  assert.equal(colorArgb('#262626') >>> 0, 0xFF262626);
+  assert.ok(colorArgb('#262626') < 0, 'signed, as an Android color is');
+  assert.equal(colorArgb('transparent'), 0);
 });

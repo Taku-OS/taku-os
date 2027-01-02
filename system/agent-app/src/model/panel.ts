@@ -24,6 +24,9 @@ export interface PanelRecord {
   position: number;
   createdAt: number;
   updatedAt: number;
+  /** The turn of `originThreadId` whose answer made the panel, and the one that changed it last; only where a turn did. */
+  createdTurnId?: string;
+  updatedTurnId?: string;
 }
 
 export interface SourceState {state: 'current' | 'offline' | 'thread-unavailable' | 'unavailable'; observedAt?: number; code?: string}
@@ -69,7 +72,32 @@ function parsePanelRecord(raw: unknown): PanelRecord | null {
     sourceVersion: value.sourceVersion, metadataRevision: value.metadataRevision, title: value.title,
     position: value.position,
     createdAt: typeof value.createdAt === 'number' ? value.createdAt : 0,
-    updatedAt: typeof value.updatedAt === 'number' ? value.updatedAt : 0};
+    updatedAt: typeof value.updatedAt === 'number' ? value.updatedAt : 0,
+    ...(isText(value.createdTurnId) ? {createdTurnId: value.createdTurnId} : {}),
+    ...(isText(value.updatedTurnId) ? {updatedTurnId: value.updatedTurnId} : {})};
+}
+
+/** What a turn did to a panel it leads to. */
+export interface TurnPanel {panel: PanelRecord; made: boolean}
+
+/**
+ * The panels of the conversation [threadId] by the turn whose answer shows the way to them: the one that made
+ * each, and the one that changed it last. In Home's order under each turn.
+ */
+export function panelsByTurn(panels: readonly PanelRecord[], threadId: string): Map<string, TurnPanel[]> {
+  const turns = new Map<string, TurnPanel[]>();
+  const add = (turnId: string | undefined, panel: PanelRecord, made: boolean) => {
+    if (!turnId) return;
+    const shown = turns.get(turnId) ?? [];
+    if (!turns.has(turnId)) turns.set(turnId, shown);
+    if (!shown.some(entry => entry.panel.panelId === panel.panelId)) shown.push({panel, made});
+  };
+  for (const panel of [...panels].sort((a, b) => a.position - b.position)) {
+    if (!threadId || panel.originThreadId !== threadId) continue;
+    add(panel.createdTurnId, panel, true);
+    add(panel.updatedTurnId, panel, false);
+  }
+  return turns;
 }
 
 const SOURCE_STATES: readonly SourceState['state'][] = ['current', 'offline', 'thread-unavailable', 'unavailable'];
