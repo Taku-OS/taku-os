@@ -306,7 +306,7 @@ final class PersonalDecisions {
         long minute=60_000L;
         var invite=new InvitationConflicts.Invitation(InvitationConflicts.Origin.NOTIFICATION,"demo",1,0,
                 Long.MAX_VALUE,"invite_self",new ScheduleMemory.Slot(1170*minute,1230*minute,utc));
-        var plan=new ScheduleMemory.Plan("demo",1,new ScheduleMemory.Slot(1140*minute,1200*minute,utc),Long.MAX_VALUE);
+        var plan=new ScheduleMemory.Plan("demo",1,new ScheduleMemory.Slot(1140*minute,1200*minute,utc));
         var hit=InvitationConflicts.overlap(invite,plan,0);
         return new JSONObject().put("example",true).put("overlapMinutes",(hit.to()-hit.from())/minute);
     }

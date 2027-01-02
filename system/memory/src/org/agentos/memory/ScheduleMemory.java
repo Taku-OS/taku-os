@@ -76,47 +76,38 @@ final class ScheduleMemory {
         return evidence;
     }
 
-    record Plan(String id,int revision,Slot slot,long retainedUntil) {}
+    record Plan(String id,int revision,Slot slot) {}
     private static final String ACTIVE = " FROM explicit_memory JOIN memory_schedule ON id=memory_id"
-            + " WHERE allowed=1 AND body IS NOT NULL AND end_at>? AND created>=?";
-
-    // Enforce the same retention boundary as pruneOnce, even between maintenance runs.
-    private static String[] activeArgs(MemoryStore store,long now) {
-        return new String[]{Long.toString(now),Long.toString(store.retentionStartMillis())};
-    }
+            + " WHERE allowed=1 AND body IS NOT NULL AND end_at>?";
 
     static boolean hasActive(MemoryStore store) {
         try (Cursor c=store.getReadableDatabase().rawQuery("SELECT 1"+ACTIVE+" LIMIT 1",
-                activeArgs(store,store.now()))) {
+                new String[]{Long.toString(store.now())})) {
             return c.moveToFirst();
         }
     }
 
     static List<Plan> active(MemoryStore store,long now) {
-        return candidates(store,now,"",activeArgs(store,now));
+        return candidates(store,"",Long.toString(now));
     }
 
     // Purpose-limited event retrieval. Only confirmed, shared, unexpired intervals.
     // Use absolute endpoints. Adjacent intervals and unselected text are never evidence.
     static List<Plan> forEvent(MemoryStore store,InvitationConflicts.Invitation event,long now) {
         if(!event.timed() || event.expiresAt()<=now)return List.of();
-        String[] args=java.util.Arrays.copyOf(activeArgs(store,now),4);
         if(event.startOnly()!=null){
-            args[2]=args[3]=Long.toString(event.startOnly().toInstant().toEpochMilli());
-            return candidates(store,now," AND start_at<=? AND end_at>?",args);
+            String start=Long.toString(event.startOnly().toInstant().toEpochMilli());
+            return candidates(store," AND start_at<=? AND end_at>?",Long.toString(now),start,start);
         }
-        args[2]=Long.toString(event.time().end());
-        args[3]=Long.toString(event.time().start());
-        return candidates(store,now," AND start_at<? AND end_at>?",args);
+        return candidates(store," AND start_at<? AND end_at>?",Long.toString(now),
+                Long.toString(event.time().end()),Long.toString(event.time().start()));
     }
 
-    private static List<Plan> candidates(MemoryStore store,long now,String where,String[] args) {
+    private static List<Plan> candidates(MemoryStore store,String where,String... args) {
         List<Plan> plans=new ArrayList<>();
         try (Cursor c=store.getReadableDatabase().rawQuery(
-                "SELECT id,revision,start_at,end_at,zone,created"+ACTIVE+where+" ORDER BY start_at,id",args)) {
-            long retention=store.retentionMillis();
-            while(c.moveToNext())plans.add(new Plan(c.getString(0),c.getInt(1),slot(c,2),
-                    retention==0?Long.MAX_VALUE:c.getLong(5)+retention));
+                "SELECT id,revision,start_at,end_at,zone"+ACTIVE+where+" ORDER BY start_at,id",args)) {
+            while(c.moveToNext())plans.add(new Plan(c.getString(0),c.getInt(1),slot(c,2)));
         }
         return plans;
     }

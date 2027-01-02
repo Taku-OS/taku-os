@@ -49,9 +49,9 @@ const fonts = activity.match(/FONTS = Set\.of\(([\s\S]*?)\);/)[1];
 assert.deepEqual(unique(matches(css, /url\("font\/(\w+)\.ttf"\)/g)), unique(matches(fonts, /"(\w+)"/g)));
 for (const font of matches(fonts, /"(\w+)"/g)) assert(fs.existsSync(`system/design-system/res/font/${font}.ttf`), font);
 
-// Packaging: Soong and build.sh take tokens, components and license texts from the same places.
+// Packaging: Soong and the host build of Taku Memory, which contains Notebook, take tokens, components and license texts from the same places.
 const soong = read(`${notebook}/Android.bp`);
-const script = read(`${notebook}/build.sh`);
+const script = read('system/memory/compile.sh') + read('system/memory/build.sh');
 const group = (file, name) => read(file).match(new RegExp(`filegroup \\{\\n    name: "${name}",[\\s\\S]*?\\n\\}`))?.[0] ?? assert.fail(`${file} has no ${name}`);
 assert.match(soong, /static_libs: \["taku-design-system"\]/);
 for (const [file, name, base, asset] of [
@@ -64,11 +64,11 @@ for (const [file, name, base, asset] of [
   assert(soong.includes(`":${name}"`), `Notebook includes ${name}`);
   assert(files.includes(`srcs: ["${source}"]`), `Soong packages ${source}`);
   assert.equal(files.match(/\bpath:\s*"([^"]*)"/)?.[1] ?? '', base, `Soong asset path for ${asset}`);
-  assert(script.includes(path.posix.relative(notebook, path.posix.join(path.posix.dirname(file), source))), `build.sh packages ${asset}`);
+  assert(script.includes(path.posix.relative(notebook, path.posix.join(path.posix.dirname(file), source))), `The host build packages ${asset}`);
 }
 for (const source of ['design-system/res', 'design-system/generated/android/res', 'design-system/android/src/org/agentos/design/*.kt',
   'design-system/android/glass/org/agentos/design/glass/*.kt', 'design-system/generated/android/src/org/agentos/design/*.kt', 'kotlin-stdlib.jar']) {
-  assert(script.includes(source), `build.sh links ${source}`);
+  assert(script.includes(source), `The host build links ${source}`);
 }
 
 // Native windows: one themed context, no fixed light theme and no colors of their own.

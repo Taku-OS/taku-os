@@ -8,11 +8,10 @@ export TAKU_KOTLINC="$KOTLINC"
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/taku-notebook-version.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/system"/{notebook,ai/client,design-system,assistant/assets/licenses} "$work/scripts"
-cp -R system/notebook/{build.sh,AndroidManifest.xml,assets,res,src} "$work/system/notebook/"
-cp -R system/ai/client/org "$work/system/ai/client/"
-cp -R system/design-system/{android,generated,licenses,res} "$work/system/design-system/"
-cp system/assistant/assets/licenses/Kotlin-*.txt "$work/system/assistant/assets/licenses/"
+# The build takes its sources from a fixed commit, so the copy needs the history and not the files.
+git clone --quiet --shared --no-checkout . "$work"
+mkdir -p "$work/system/notebook" "$work/scripts"
+cp system/notebook/build.sh "$work/system/notebook/"
 cp scripts/{android-env,compile-jvm,kotlin-env}.sh "$work/scripts/"
 
 # Verify and reuse only the pinned public development keys. The test builds with no
@@ -27,7 +26,9 @@ python3 scripts/aosp-test-keys.py "$work/signing"
 export TAKU_NOTEBOOK_SIGNING_DIR="$work/signing"
 unset TAKU_NOTEBOOK_VERSION_CODE
 
-manifest_version=$(python3 - "$work/system/notebook/AndroidManifest.xml" <<'PY'
+legacy_source=$(sed -n 's/^LEGACY_SOURCE=//p' system/notebook/build.sh)
+git show "$legacy_source:system/notebook/AndroidManifest.xml" > "$work/legacy-manifest.xml"
+manifest_version=$(python3 - "$work/legacy-manifest.xml" <<'PY'
 import sys
 from xml.etree import ElementTree
 

@@ -1,5 +1,6 @@
 package org.agentos.memory;
 
+import org.agentos.notebook.SensitiveText;
 import org.json.JSONObject;
 
 import java.util.Set;
@@ -27,7 +28,7 @@ record ChatTurn(String key, String speaker, String text) {
     }
 
     private static String key(String thread, String turn) throws Exception {
-        return MemoryStore.digest(thread + "\n" + turn).substring(0, 24);
+        return MemoryStore.sha256(thread + "\n" + turn).substring(0, 24);
     }
     static String page(String thread, String turn, String speaker) throws Exception {
         return new ChatTurn(key(thread, turn), speaker, "").page();
@@ -36,19 +37,22 @@ record ChatTurn(String key, String speaker, String text) {
     boolean user() { return speaker.equals("user"); }
     String page() { return "taku-chat:" + key + ":" + speaker; }
 
+    static boolean refused(String text) {
+        return SensitiveText.secret(text) || Privacy.SECRET.matcher(text).find() || SECRET.matcher(text).find();
+    }
+
     static boolean sensitive(String text) {
-        return Privacy.SECRET.matcher(text).find() || SECRET.matcher(text).find()
-                || Privacy.CARD_NUMBER.matcher(text).find();
+        return refused(text) || SensitiveText.hasNumber(text);
     }
 
     String digest() throws Exception {
-        return MemoryStore.digest(SOURCE + "\n" + page() + "\n" + Privacy.mask(text, Privacy.CARD_NUMBER));
+        return MemoryStore.digest(SOURCE + "\n" + page() + "\n" + SensitiveText.mask(text));
     }
 
     // A rejection for policy reasons also rejects an answer that might quote the input.
     String exclusion(MemoryStore store) {
         if (!store.chatsOn()) return "off";
-        if (Privacy.SECRET.matcher(text).find() || SECRET.matcher(text).find()) return "secret";
+        if (refused(text)) return "secret";
         if (user() && store.handoff(text)) return "handoff";
         return null;
     }

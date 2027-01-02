@@ -24,7 +24,7 @@ public final class SourceRuntime extends BroadcastReceiver {
                 android.app.AppOpsManager.OPSTR_READ_CALENDAR,assistant,(op,pkg)->{
             if(!assistant.equals(pkg) || !android.app.AppOpsManager.OPSTR_READ_CALENDAR.equals(op))return;
             try{MemoryStore.get(context).sources.revokeCalendar();}
-            catch(Exception error){android.util.Log.e("TakuMemory","Could not revoke calendar watches",error);}
+            catch(Exception error){android.util.Log.e("TakuMemory","Could not revoke calendar watches: "+org.agentos.notebook.LibraryAccess.code(error));}
         });
         String notifications=android.app.AppOpsManager.permissionToOp(android.Manifest.permission.POST_NOTIFICATIONS);
         if(notifications!=null)ops.startWatchingMode(notifications,context.getPackageName(),(op,pkg)->{
@@ -64,6 +64,10 @@ public final class SourceRuntime extends BroadcastReceiver {
     }
 
     static void refresh(MemoryStore store){
+        if(!org.agentos.notebook.LibraryAccess.readable(store.context)){
+            org.agentos.notebook.LibraryAccess.whenReadable(store.context,()->refresh(store));
+            return;
+        }
         try{
             if(store.sources.active()){
                 store.sources.refresh();

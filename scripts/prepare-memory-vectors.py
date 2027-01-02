@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
 """Resolve the pinned on-device embedding dependencies into system/memory/downloads (ignored build cache).
 Also lays out downloads/assets/embed/{model.onnx,tokenizer.bin} for Android.bp (the model hard-linked as model.onnx, the tokenizer
-table converted by system/memory/tools/tokenizer_bin.py, exactly as system/memory/build.sh does)."""
+table converted by system/memory/tools/tokenizer_bin.py, exactly as system/memory/build.sh does).
+Given asset names from vector-dependencies.json, resolves only those and lays out nothing."""
 import hashlib
 import json
 import os
 import pathlib
+import sys
 import tempfile
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MEMORY = ROOT / 'system/memory'
 assets = json.loads((MEMORY / 'vector-dependencies.json').read_text())['assets']
+wanted = set(sys.argv[1:])
+if unknown := wanted - {item['name'] for item in assets}:
+    raise SystemExit('Unknown Memory vector dependency: ' + ', '.join(sorted(unknown)))
 
 def sha256(path):
     h = hashlib.sha256()
@@ -21,6 +26,8 @@ def sha256(path):
     return h.hexdigest()
 
 for item in assets:
+    if wanted and item['name'] not in wanted:
+        continue
     dest = ROOT / item['path']
     if dest.exists() and sha256(dest) == item['sha256']:
         continue
@@ -33,6 +40,8 @@ for item in assets:
         os.unlink(temporary.name)
         raise SystemExit('Memory vector dependency checksum mismatch: ' + item['name'])
     pathlib.Path(temporary.name).replace(dest)
+if wanted:
+    sys.exit()
 
 import importlib.util
 import shutil

@@ -186,16 +186,22 @@ final class FeedCards {
  interface Home{JSONObject call(String method,JSONObject arg)throws Exception;}
  /**
   * Publishes each of these cards that is on Home again without a designed body. One the user removed stays removed, and one
-  * that is gone stays gone. Returns whether Home answered for every card.
+  * that is gone stays gone. Returns whether Home answered for every card that may still be shown.
+  * @param gate asked for each card immediately before it is published
   */
- static boolean undesign(Iterable<String> ids,Design off,Home home){
+ static boolean undesign(Iterable<String> ids,Design off,Home home,java.util.function.Function<String,OutgoingGate.Verdict> gate){
   boolean answered=true;
   for(String id:ids){
    try{
     JSONObject card=home.call("feed/get",new JSONObject().put("id",id)).getJSONObject("card"),ui=card.getJSONObject("ui");
     if(ui.optString("body").equals("summary"))continue;
-    // Refused with CARD_REMOVED for a card the user has removed, whenever that was.
-    home.call("feed/publish",new JSONObject().put("card",card.put("ui",off.ui("",ui.optJSONObject("params")))).put("unlessRemovedSince",0));
+    JSONObject plain=new JSONObject().put("card",card.put("ui",off.ui("",ui.optJSONObject("params")))).put("unlessRemovedSince",0);
+    switch(gate.apply(id)){
+     case LOCKED -> answered=false;
+     case CANCELLED -> { }   // On its way off Home.
+     // Refused with CARD_REMOVED for a card the user has removed, whenever that was.
+     case SEND -> home.call("feed/publish",plain);
+    }
    }catch(Refused no){android.util.Log.i("TakuMemory","Home card "+id+" was not published without its body: "+no.code);}
    catch(Exception later){answered=false;}
   }

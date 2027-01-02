@@ -7,7 +7,7 @@ Notebook 把用户主动保存的截图、来源和笔记放在同一个收藏�
 ## 使用
 
 1. 在快捷指令中开启 AI Sidekick。在已解锁的主用户界面截图，右侧默认显示“收藏”和“发给 Taku”。可通过 [Agent 配置](../assistant/assets/skills/taku-open-access/references/automation.md#ai-sidekick-controls)更改位置和操作。
-2. 确认 Taku 记忆有照片读取权限。需要补充来源信息时，在设置中启用“附上截图来源信息”和 **Taku Memory screenshots** 无障碍服务。
+2. 确认「记忆」有照片读取权限。需要补充来源信息时，在设置中启用“附上截图来源信息”和 **Memory screenshots** 无障碍服务。
 3. 点“收藏”保存本次截图原图。进入记忆的收藏页查看详情、修改列表或添加备注。分类、摘要和查找原帖在后台执行，保留手动修改的归属和备注。
 4. 从收藏详情点 **View source** 打开已核实的原帖。X 链接优先交给 X App，手机未安装 X 或 X 无法打开该链接时，会用浏览器打开同一地址。已有收藏可以在链接未找到或查询暂不可用时点 **Try again**，重试会沿用同一条收藏。
 
@@ -19,7 +19,7 @@ Notebook 把用户主动保存的截图、来源和笔记放在同一个收藏�
 
 - [Android.bp](Android.bp) 将收藏功能编译为 `taku-notebook-library`，由 [TakuMemory](../memory/Android.bp) 打包。用户通过“收藏”页进入。原有 `content://org.agentos.notebook` 地址不变。[旧设备升级步骤](transfer/README.md)。
 - [默认权限配置](default-permissions.xml) 向 Taku 记忆授予可撤回的照片和通知权限。定位权限由 TakuArrival 持有。[镜像校验](../../image/verify-artifacts.py) 要求整包包含 `/system_ext/priv-app/TakuMemory/TakuMemory.apk` 和 `/system_ext/etc/default-permissions/taku-memory.xml`。
-- 目前由用户从 Notebook 设置进入 Android 无障碍设置，手动开启 **Taku Memory screenshots**。服务监听窗口变化以识别截图来源 App，也能在独立后台屏读取控件、派发手势以取得原帖分享链接。首启引导或镜像预配由系统负责人确认。
+- 目前由用户从 Notebook 设置进入 Android 无障碍设置，手动开启 **Memory screenshots**。服务监听窗口变化以识别截图来源 App，也能在独立后台屏读取控件、派发手势以取得原帖分享链接。首启引导或镜像预配由系统负责人确认。
 - 界面直接使用 [system/design-system](../design-system/README.md)，Notebook 不保存副本。WebView 页面加载打包进 APK 的 `tokens.css` 和共享字体，原生弹层和原图预览使用共享 Kotlin 组件。[Android.bp](Android.bp) 和 [build.sh](build.sh) 从同一批文件打包，许可文本位于 `assets/licenses/`。设计系统没有的局部样式写在 `library.css`，并在注释里说明原因。
 - `NotebookAppearance` 决定当前外观，页面通过 `data-taku-theme` 跟随，原生窗口用 `NotebookAppearance.themed()` 提供的 Context 创建。
 - 从仓库根目录运行 `bash system/memory/build.sh` 构建合并应用。独立 Notebook 构建仅供旧版升级测试使用。
@@ -34,7 +34,7 @@ Notebook 界面和 Agent 读写同一份本机收藏。先用 `taku_phone.notebo
 
 用 `taku_phone.notebook_save_note` 保存文字知识笔记。标题必填，可附摘要及来源链接，类型为 `knowledge`。完全访问模式直接保存，询问模式需要确认，只读会话禁止写入。新笔记保存在 `inbox`，可按返回的条目 ID 查询。文字笔记的 `hasImage` 为 `false`，没有图片或姿势参考。文字笔记的 `sourceResolution` 为空字符串。若提供了链接，请读取 `sourceUrl`。
 
-列表管理用 `notebook_lists`、`notebook_create_list` 和 `notebook_edit_list`。用 `notebook_edit` 修改标题、列表或追加用户备注，用 `notebook_batch` 批量移动或删除明确指定的条目。用户备注字段为 `description`，自动摘要为 `summary`。
+列表管理用 `notebook_lists`、`notebook_create_list`、`notebook_edit_list`、`notebook_reorder_lists` 和 `notebook_delete_list`，删除列表后条目回到 `inbox`。用 `notebook_edit` 修改标题、列表，追加或整段替换用户备注，用 `notebook_batch` 批量移动、删除或恢复明确指定的条目，删除后 24 小时内可恢复。用 `notebook_set_reminder` 开关单条到达提醒。锁屏时所有内容接口返回 `DEVICE_LOCKED`。用户备注字段为 `description`，自动摘要为 `summary`。
 
 系统集成可通过 `content://org.agentos.notebook` 调用以下接口。Agent、ADB shell 和平台签名组件可直接调用。普通 App 必须有权限中心的 `taku.control` 授权。第三方只读图片可以使用用户分享时授予的单个 URI 读取权限。调用的 JSON 对象放在字符串参数，返回结果位于 `Bundle.result`。后台屏恢复原帖的内部接口仅供 root Broker 调用。
 
