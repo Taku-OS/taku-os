@@ -318,7 +318,7 @@ final class PhoneSurf {
             JSONObject identity = new JSONObject().put("threadId", thread).put("turnId", turn);
             if (!NativeBridge.phoneTurnActive(identity)) throw new IOException("TURN_NOT_ACTIVE");
             if (NativeBridge.phonePolicyChanges.containsKey(thread + "\n" + turn)) throw new IOException("PERMISSION_DENIED");
-            String mode = NativeBridge.phonePermissions.getOrDefault(thread, "full");
+            String mode = NativeBridge.callPermission(identity);
             if (action.write && (mode.equals("readOnly") || dispatch && mode.equals("ask") && !approved))
                 throw new IOException("PERMISSION_DENIED");
         }

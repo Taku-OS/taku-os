@@ -57,13 +57,6 @@ final class PhoneNativeTools {
                 return text((files ? FilesBridge.control(new JSONObject(frozen)) : PhotosBridge.control(new JSONObject(frozen))).toString());
             };
         }
-        if (NativeBridge.matchesTool(call.optString("tool"), "weather")) {
-            String frozen = call.getJSONObject("arguments").toString();
-            return () -> {
-                executions.incrementAndGet();
-                return text(WeatherBridge.control(new JSONObject(frozen)).toString());
-            };
-        }
         if (NativeBridge.matchesTool(call.optString("tool"), "recorder")) {
             String frozen = call.getJSONObject("arguments").toString();
             return () -> {
@@ -275,9 +268,6 @@ final class MemoryBridge {
     static JSONObject lastMediaRequest;
     static String lastMediaMethod;
     static int mediaWrites;
-    static JSONObject lastWeatherRequest;
-    static String lastWeatherMethod;
-    static int weatherWrites;
     static JSONObject lastSmsRequest;
     static JSONObject lastNotificationsRequest;
     static String lastNotificationsMethod;
@@ -285,16 +275,8 @@ final class MemoryBridge {
     static String locationOutput;
     static Exception locationFailure;
     static String command(String... args) throws Exception {
-        if (args.length == 10 && (args[5].equals("content://org.taku.weather.data")
-                || args[5].matches("content://org[.]agentos[.]assistant[.](camera|media|recorder|notifications)"))
+        if (args.length == 10 && args[5].matches("content://org[.]agentos[.]assistant[.](camera|media|recorder|notifications)")
                 && NativeBridge.lockHeld()) throw new AssertionError("Provider call held global state lock: " + args[5]);
-        if (args.length == 10 && args[5].equals("content://org.taku.weather.data")) {
-            if (args[7].equals("get")) return new JSONObject().put("ok", true).put("result", new JSONObject()
-                    .put("city", "Guangzhou").put("latitude", 23.1291).put("longitude", 113.2644).put("locationVersion", 3L)
-                    .put("available", false).put("stale", true).put("fetchedAt", 0).put("source", "Open-Meteo")).toString();
-            lastWeatherRequest = new JSONObject(args[9]); lastWeatherMethod = args[7]; weatherWrites++;
-            return new JSONObject().put("ok", true).put("result", new JSONObject().put("command", args[7])).toString();
-        }
         if (args.length == 10 && args[5].equals("content://org.agentos.assistant.apps")) {
             JSONObject input = new JSONObject(args[9]);
             if (args[7].equals("resolve_action")) return new JSONObject().put("ok",true).put("result",new JSONObject()

@@ -17,11 +17,6 @@ internal data class AcpPrompt(val input: JSONArray, val blocks: JSONArray, val p
         const val SIZE_ERROR = "The selected images are too large for this runtime. Send fewer or smaller images."
         private const val MAX_IMAGES_BYTES = 5_900_000L
 
-        fun permissionMode(request: JSONObject): String = when (val mode = request.optString("permissionMode", "full")) {
-            "ask", "readOnly", "full" -> mode
-            else -> throw IOException("INVALID_PERMISSION_MODE")
-        }
-
         fun compose(root: File, directory: File, thread: String, request: JSONObject, images: Boolean): AcpPrompt {
             val text = request.getString("prompt")
             val input = ComposerInput.text(text)

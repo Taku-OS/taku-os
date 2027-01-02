@@ -60,6 +60,9 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
     private static final long NEVER = Long.MAX_VALUE;
     static final String SURF_PACKAGE = "org.taku.surf";
 
+    /** For callers that are not a tool call: the user's own launches and the broker's own work. */
+    private static final BooleanSupplier ALWAYS_ALLOWED = () -> true;
+
     private final PhoneExecutionScreens.Host host;
     private final PhoneTasks tasks;
     private final Clock clock;
@@ -1225,25 +1228,26 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
      */
     JSONObject request(String session, Map<String, String> apps, String taskTitle)
             throws Exception {
-        return request(session, apps, taskTitle, false, "");
+        return request(session, apps, taskTitle, "");
     }
 
     /** request_apps from a native turn: the allocation remembers that turn (see requestTurn). */
     JSONObject request(String session, Map<String, String> apps, String taskTitle, String turnId)
             throws Exception {
-        return request(session, apps, taskTitle, false, turnId);
+        return request(session, apps, taskTitle, turnId, ALWAYS_ALLOWED);
     }
 
-    private JSONObject request(String session, Map<String, String> apps, String taskTitle,
-            boolean immediate, String turnId) throws Exception {
-        return request(session, SubjectKind.THREAD, apps, taskTitle, immediate, turnId);
+    /** stillAllowed is asked once the wait is over: Apps granted after the permission went are given back at once. */
+    JSONObject request(String session, Map<String, String> apps, String taskTitle, String turnId,
+            BooleanSupplier stillAllowed) throws Exception {
+        return request(session, SubjectKind.THREAD, apps, taskTitle, false, turnId, stillAllowed);
     }
 
     private JSONObject request(String session, SubjectKind subjectKind, Map<String, String> apps, String taskTitle,
-            boolean immediate, String turnId) throws Exception {
+            boolean immediate, String turnId, BooleanSupplier stillAllowed) throws Exception {
         PhoneExecutionScreens.thread(session);
         try (CleanupWork.Held held = lock()) { cacheRequests.merge(session, 1, Integer::sum); }
-        try { return requestPinned(session, subjectKind, apps, taskTitle, immediate, turnId); }
+        try { return requestPinned(session, subjectKind, apps, taskTitle, immediate, turnId, stillAllowed); }
         finally {
             try (CleanupWork.Held held = lock()) {
                 cacheRequests.computeIfPresent(session, (key, count) -> count == 1 ? null : count - 1);
@@ -1261,7 +1265,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         if (subjectKind == SubjectKind.THREAD) throw new IOException("INVALID_ARGUMENT");
         try {
             String title = label == null || label.isBlank() ? pkg : label.substring(0, Math.min(80, label.length()));
-            JSONObject allocation = request(subjectId, subjectKind, Map.of(pkg, title), title, true, "");
+            JSONObject allocation = request(subjectId, subjectKind, Map.of(pkg, title), title, true, "", ALWAYS_ALLOWED);
             DedicatedScreen screen;
             try (CleanupWork.Held held = lock()) {
                 screen = exactScreen(subjectId, allocation.getString("screenKey"), allocation.getString("generation"));
@@ -1270,7 +1274,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
             try {
                 screen.input.lockInterruptibly();
                 try {
-                    withScreen(subjectId, "", Use.OPEN, pkg, action, true);
+                    withScreen(subjectId, "", Use.OPEN, pkg, action, true, ALWAYS_ALLOWED);
                     try (CleanupWork.Held held = lock()) {
                         if (allowed(subjectId, Use.OPEN, pkg) != screen) throw new IOException("SCREEN_BINDING_CHANGED");
                         if (!WorkspacePolicy.snapshot().getBoolean("allowBackground"))
@@ -1451,7 +1455,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
     JSONObject launch(String session, String pkg, String label, PhoneExecutionScreens.Action action)
             throws Exception {
         try {
-            JSONObject allocation = request(session, Map.of(pkg, label), label.substring(0, Math.min(80, label.length())), true, "");
+            JSONObject allocation = request(session, SubjectKind.THREAD, Map.of(pkg, label), label.substring(0, Math.min(80, label.length())), true, "", ALWAYS_ALLOWED);
             DedicatedScreen screen;
             try (CleanupWork.Held held = lock()) {
                 screen = exactScreen(session, allocation.getString("screenKey"), allocation.getString("generation"));
@@ -1460,7 +1464,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
             try {
                 screen.input.lockInterruptibly();
                 try {
-                    withScreen(session, "", Use.OPEN, pkg, action, true);
+                    withScreen(session, "", Use.OPEN, pkg, action, true, ALWAYS_ALLOWED);
                     try (CleanupWork.Held held = lock()) {
                         if (allowed(session, Use.OPEN, pkg) != screen) throw new IOException("SCREEN_BINDING_CHANGED");
                         if (!WorkspacePolicy.snapshot().getBoolean("allowBackground"))
@@ -1491,7 +1495,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
     }
 
     private JSONObject requestPinned(String session, SubjectKind subjectKind, Map<String, String> apps,
-            String taskTitle, boolean immediate, String turnId) throws Exception {
+            String taskTitle, boolean immediate, String turnId, BooleanSupplier stillAllowed) throws Exception {
         if (apps.isEmpty() || apps.size() > MAX_APPS_PER_REQUEST)
             throw new IOException("INVALID_SCREEN_PACKAGE");
         for (String pkg : apps.keySet()) PhoneExecutionScreens.packageName(pkg);
@@ -1584,7 +1588,24 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
             }
         }
         if (ticket.screen == null) start(ticket, immediate);
-        return await(ticket);
+        JSONObject allocation = await(ticket);
+        try {
+            requirePermission(stillAllowed);
+        } catch (IOException denied) {
+            try (CleanupWork.Held held = lock()) {
+                withdraw(ticket);
+            }
+            throw denied;
+        }
+        return allocation;
+    }
+
+    /**
+     * The user can take a permission back while a call waits here. Never asked under the ledger
+     * lock: the answer takes the broker's lock, whose holders call in here.
+     */
+    private static void requirePermission(BooleanSupplier stillAllowed) throws IOException {
+        if (!stillAllowed.getAsBoolean()) throw new IOException("PERMISSION_DENIED");
     }
 
     /** The held Apps the ticket wants. */
@@ -1727,8 +1748,10 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
 
     private void withdraw(Ticket ticket) {
         if (ticket.granted && ticket.occupancy != null
-                && ticket.occupancy == ticket.screen.occupancy)
+                && ticket.occupancy == ticket.screen.occupancy) {
             ticket.screen.apps.removeAll(ticket.apps.keySet());
+            if (ticket.screen.apps.isEmpty()) ticket.screen.emptySince = clock.now();
+        }
         ticket.withdrawn = true;
         waiting.remove(ticket);
         grantReady();
@@ -1942,11 +1965,18 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
 
     JSONObject withScreen(String session, String turnId, Use use, String pkg,
             PhoneExecutionScreens.Action action) throws Exception {
-        return withScreen(session, turnId, use, pkg, action, false);
+        return withScreen(session, turnId, use, pkg, action, ALWAYS_ALLOWED);
+    }
+
+    /** stillAllowed is asked once the screen is free, and again before each further step of an OPEN. */
+    JSONObject withScreen(String session, String turnId, Use use, String pkg,
+            PhoneExecutionScreens.Action action, BooleanSupplier stillAllowed) throws Exception {
+        return withScreen(session, turnId, use, pkg, action, false, stillAllowed);
     }
 
     private JSONObject withScreen(String session, String turnId, Use use, String pkg,
-            PhoneExecutionScreens.Action action, boolean requirePlacement) throws Exception {
+            PhoneExecutionScreens.Action action, boolean requirePlacement, BooleanSupplier stillAllowed)
+            throws Exception {
         DedicatedScreen screen;
         try (CleanupWork.Held held33 = lock()) {
             screen = allowed(session, use, pkg);
@@ -1958,6 +1988,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         }
         try {
             List<PhoneTasks.Task> now = use == Use.LOOK || use == Use.LOOK_HELD ? List.of() : tasks.list();
+            requirePermission(stillAllowed);
             try (CleanupWork.Held held34 = lock()) {
                 if (allowed(session, use, pkg) != screen)
                     throw new IOException(
@@ -1985,7 +2016,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
                 JSONObject result = action.run(handle);
                 if (use.opensApp() && pkg != null && !pkg.isEmpty())
                     result = settleOpen(screen, session, turnId, pkg, now, () -> action.run(handle), result,
-                            requirePlacement, use == Use.OPEN_LINK);
+                            requirePlacement, use == Use.OPEN_LINK, stillAllowed);
                 return result;
             } catch (InterruptedException stopped) {
                 throw stopped;
@@ -2127,7 +2158,8 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
             Launch launch,
             JSONObject result,
             boolean requirePlacement,
-            boolean linkOnly)
+            boolean linkOnly,
+            BooleanSupplier stillAllowed)
             throws Exception {
         boolean onMainBefore = false;
         for (PhoneTasks.Task t : before)
@@ -2172,8 +2204,12 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
                                                         + " act in it; tell the user it cannot run"
                                                         + " in the background."));
             // a single-instance App reused the main screen's task: close it, launch again
-            for (int id : onMain) tasks.remove(id);
+            for (int id : onMain) {
+                requirePermission(stillAllowed);
+                tasks.remove(id);
+            }
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            requirePermission(stillAllowed);
             result = launch.run();
             if (result != null) result.put("takenOverFromMain", true);
         }
@@ -2200,9 +2236,9 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
      * release_apps: waits for the step in flight, closes these Apps' tasks on the session's screen
      * (every task when the last App goes, so the screen is clean for whoever may take it), then
      * gives the Apps back. The screen stays with the session until its turn ends, unless taken
-     * meanwhile. Apps it does not hold are ignored.
+     * meanwhile. Apps it does not hold are ignored. stillAllowed is asked once that step is over.
      */
-    JSONObject release(String session, List<String> packages) throws Exception {
+    JSONObject release(String session, List<String> packages, BooleanSupplier stillAllowed) throws Exception {
         PhoneExecutionScreens.thread(session);
         DedicatedScreen screen;
         try (CleanupWork.Held held37 = lock()) {
@@ -2212,6 +2248,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         if (screen == null) return released(released, List.of());
         screen.input.lockInterruptibly();
         try {
+            requirePermission(stillAllowed);
             try (CleanupWork.Held held38 = lock()) {
                 if (own(session) != screen) return released(released, List.of());
                 if (!agentControls(screen)) throw agentPaused(screen);
@@ -2220,6 +2257,10 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
         } finally {
             screen.input.unlock();
         }
+    }
+
+    JSONObject release(String session, List<String> packages) throws Exception {
+        return release(session, packages, ALWAYS_ALLOWED);
     }
 
     /** Shared cleanup for voluntary release and policy revocation; the input lock is held. */

@@ -6,12 +6,13 @@
  *   - the four private sources, which only this surface can switch on, behind an explicit grant;
  *   - quiet hours for every subscription, and per subscription whether it asks first, how it
  *     delivers (right away, as a digest, or silently) and whether a wake may change anything;
- *   - the proposals that are open, to confirm or dismiss here as in the chat.
+ *   - what waits for the user, to answer here as in the chat: proposals that are due, schedules that
+ *     ask to run by themselves, and runs that stopped because they need the user.
  *
  * It is a Settings page in look and behaviour (Settings › Proactivity): the same frame with Back, grouped
  * rows on the design system, and each source on a page of its own, as Settings opens a page per item.
  *
- * Every switch is a `set`, `authorize`, `delete`, `confirm` or `decline` on the bus, and the page
+ * Every switch is a `set`, `authorize`, `delete`, `confirm`, `decline` or `acknowledge` on the bus, and the page
  * shows what the bus answers. It keeps no setting of its own, so an Agent reading `events/list`
  * sees exactly what the user sees.
  */
@@ -26,16 +27,17 @@ import {languageFor} from '../i18n';
 import {proactiveTextFor, type ProactiveText} from '../i18n/proactive';
 import {closeAgent} from '../native/agent';
 import {
-  cadenceSpec, createSnapshotGate, defaultBindingSpec, elapsedTime, eventFailure, insideQuietHours, isPrivateSource, isSourceRow, otherSources,
+  cadenceSpec, createSnapshotGate, defaultBindingSpec, elapsedTime, eventFailure, grantId, insideQuietHours, isPrivateSource, isSourceRow, otherSources,
   P0_SOURCES, proposalEvents, quietHoursSpecs, quietHoursState, scheduleExpr, shiftClock, SOURCE_ROWS, summarizeSource, wallClock,
-  type EventBinding, type EventCadence, type EventErrorCode, type EventPermissionMode, type EventProposal, type EventRecord, type EventResult,
-  type EventStatus, type P0Source, type ProactiveEventsRepository, type SourceSummary,
+  type EventBinding, type EventCadence, type EventErrorCode, type EventPermissionMode, type EventRecord, type EventResult,
+  type EventStatus, type EventWaiting, type GrantReach, type P0Source, type ProactiveEventsRepository, type SeenBinding, type SourceSummary,
 } from '../model/proactiveEvents';
+import {allowingHelps, proposalReason} from '../chat/proposalChoices';
 import {useChatBackdrop} from '../chat/useChatBackdrop';
 import {NotedGroup, Note, PageFrame} from '../settings/kit';
 import {useTakuFonts} from '../theme/useTakuFonts';
 
-type Snapshot = {status: EventStatus; bindings: EventBinding[]; proposals: EventProposal[]; events: EventRecord[]};
+type Snapshot = {status: EventStatus; bindings: EventBinding[]; waiting: EventWaiting; events: EventRecord[]};
 /** Quiet hours as the page edits them; the zone is named only when the bus already holds one. */
 type Window = {start: string; end: string; timeZone?: string};
 type Operation =
@@ -48,7 +50,9 @@ type Operation =
   | {kind: 'delete'; id: string}
   | {kind: 'quiet'; window: Window | null}
   | {kind: 'schedule'; expr: string; label: string; instructions: string}
-  | {kind: 'confirm' | 'decline'; taskId: string};
+  | {kind: 'confirm'; taskId: string; revision: number; reach: GrantReach}
+  | {kind: 'answer'; id: string; binding: SeenBinding; authorization: 'preauthorized' | 'proposal'}
+  | {kind: 'decline' | 'acknowledge'; taskId: string};
 type Failure = {code: EventErrorCode; message: string};
 type Confirmation = {kind: 'grant'; source: P0Source} | {kind: 'delete'; id: string};
 type ScheduleDraft = {kind: 'daily' | 'weekdays' | 'weekly'; days: number[]; hour: number; minute: number; label: string; instructions: string};
@@ -59,6 +63,7 @@ const DEFAULT_POLL_MS = 10_000;
 const LOG_LIMIT = 100;
 const DEFAULT_QUIET: Window = {start: '22:00', end: '07:00'};
 const QUIET_STEP_MINUTES = 30;
+const sameOperation = (a: Operation, b: Operation) => JSON.stringify(a) === JSON.stringify(b);
 const emptyDraft = (): ScheduleDraft => ({kind: 'daily', days: [1], hour: 8, minute: 0, label: '', instructions: ''});
 
 /** The web gallery has no window to blur behind the page, so it keeps the canvas. */
@@ -188,12 +193,12 @@ export function ProactiveEventsScreen({repository, mainThread, threads, pollMs =
     if (!status.ok) return status;
     const bindings = await repository.bindings();
     if (!bindings.ok) return bindings;
-    const proposals = await repository.proposals();
-    if (!proposals.ok) return proposals;
+    const waiting = await repository.waiting();
+    if (!waiting.ok) return waiting;
     // The log only dates and describes; without it the page still shows every subscription. Other
     // apps' content (payloads) is asked for only when a waiting proposal has events to describe.
-    const log = await repository.log(LOG_LIMIT, proposals.value.length > 0);
-    return {ok: true, value: {status: status.value, bindings: bindings.value, proposals: proposals.value, events: log.ok ? log.value : latest.current?.events ?? []}};
+    const log = await repository.log(LOG_LIMIT, waiting.value.proposals.length > 0);
+    return {ok: true, value: {status: status.value, bindings: bindings.value, waiting: waiting.value, events: log.ok ? log.value : latest.current?.events ?? []}};
   }, [repository]);
 
   const load = useCallback(async (pull = false) => {
@@ -245,12 +250,12 @@ export function ProactiveEventsScreen({repository, mainThread, threads, pollMs =
       }
       case 'wake': {
         const binding = find(operation.id);
-        return binding ? repository.authorize(binding.id, operation.authorization, undefined, binding.revision) : eventFailure('NOT_FOUND');
+        return binding ? repository.authorize(binding, operation.authorization) : eventFailure('NOT_FOUND');
       }
       case 'permission': {
         const binding = find(operation.id);
         if (!binding || binding.authorization === 'wait') return eventFailure('NOT_FOUND');
-        return repository.authorize(binding.id, binding.authorization, operation.permissionMode, binding.revision);
+        return repository.authorize(binding, binding.authorization, operation.permissionMode);
       }
       case 'delete': return repository.remove(operation.id);
       case 'quiet': {
@@ -264,9 +269,12 @@ export function ProactiveEventsScreen({repository, mainThread, threads, pollMs =
         const thread = await mainThread();
         if (mounted.current) setMain(thread);
         if (!thread) return eventFailure('NO_CONVERSATION');
-        return repository.save({threadId: thread, cron: {expr: operation.expr}, ...(operation.label ? {label: operation.label} : {}), instructions: operation.instructions, ...inherited});
+        return repository.save({threadId: thread, cron: {expr: operation.expr}, ...(operation.label ? {label: operation.label} : {}), instructions: operation.instructions,
+          authorization: 'preauthorized', ...inherited});
       }
-      case 'confirm': return repository.confirm(operation.taskId);
+      case 'confirm': return repository.confirm(operation.taskId, operation.revision, operation.reach === 'always');
+      case 'answer': return repository.authorize(operation.binding, operation.authorization);
+      case 'acknowledge': return repository.acknowledge(operation.taskId);
       default: return repository.decline(operation.taskId);
     }
   }, [mainThread, repository]);
@@ -329,7 +337,7 @@ export function ProactiveEventsScreen({repository, mainThread, threads, pollMs =
   // listing is a control request that leaves a record on the phone.
   const titlesAsked = useRef(false);
   const foreign = snapshot !== null && main !== null
-    && [...snapshot.bindings, ...snapshot.proposals].some(item => item.threadId !== main);
+    && [...snapshot.bindings, ...snapshot.waiting.proposals].some(item => item.threadId !== main);
   useEffect(() => {
     if (!foreign || titlesAsked.current || !threads) return;
     titlesAsked.current = true;
@@ -453,24 +461,44 @@ export function ProactiveEventsScreen({repository, mainThread, threads, pollMs =
   const workRows = SOURCE_ROWS.filter(source => !privateRows.includes(source));
   const otherRows = otherSources(bindings);
 
-  // One proposal shows its actions at once; several stay one row each until opened.
-  const waiting = snapshot.proposals.length > 0 && <ListGroup title={t('waitingSection')}>
-    {snapshot.proposals.flatMap(proposal => {
-      const alone = snapshot.proposals.length === 1, open = alone || openProposal === proposal.taskId;
-      const content = t.content({binding: proposal.binding, ...proposalEvents(proposal, known)}, clock);
-      const meta = [t.source(proposal.binding.source), conversation(proposal.threadId), t.elapsed(elapsedTime(proposal.createdAt, clock))].join(' · ');
-      const sending = (pending?.kind === 'confirm' || pending?.kind === 'decline') && pending.taskId === proposal.taskId ? pending.kind : null;
-      const detail = [...content.lines.slice(0, 2), content.facts.join(' · ')].filter(Boolean);
-      const row = <ListRow key={proposal.taskId} type={alone ? 'info' : 'nav'} label={content.title} note={meta}
-        onPress={alone ? undefined : () => setOpenProposal(open ? null : proposal.taskId)} />;
+  // Everything that waits, as one list: what it is about, why it stopped, and the answers it takes.
+  const {proposals, grants, blocked} = snapshot.waiting;
+  const allow = (binding: EventBinding): Operation => ({kind: 'answer', id: binding.id, binding, authorization: 'preauthorized'});
+  const waitingItems: {id: string; binding: EventBinding; at: number; lines: string[]; title: string; actions: {label: string; operation: Operation}[]}[] = [
+    ...grants.map(binding => {
+      const content = t.content({binding, events: [], missing: 0}, clock);
+      return {id: grantId(binding), binding, at: binding.updatedAt, title: content.title, lines: [content.instructions, t.terms(binding).join(' · ')],
+        actions: [{label: t('allowAlways'), operation: allow(binding)},
+          {label: t('notNow'), operation: {kind: 'answer', id: binding.id, binding, authorization: 'proposal'} as Operation}]};
+    }),
+    ...proposals.map(proposal => {
+      const {binding, taskId} = proposal, revision = binding.revision;
+      const content = t.content({binding, ...proposalEvents(proposal, known)}, clock);
+      const yes = (reach: GrantReach): Operation => ({kind: 'confirm', taskId, revision, reach});
+      return {id: taskId, binding, at: proposal.createdAt, title: content.title, lines: [content.instructions, ...content.lines.slice(0, 2), [...t.terms(binding), ...content.facts].join(' · ')],
+        actions: [...(binding.cron ? [{label: t('allowAlways'), operation: yes('always')}] : []), {label: t(binding.cron ? 'allowOnce' : 'confirm'), operation: yes('once')},
+          {label: t(binding.cron ? 'notNow' : 'dismiss'), operation: {kind: 'decline', taskId} as Operation}]};
+    }),
+    ...blocked.map(({binding, taskId, createdAt, reason}) => {
+      const content = t.content({binding, events: [], missing: 0}, clock);
+      return {id: taskId, binding, at: createdAt, title: `${content.title} · ${t('blockedTitle')}`, lines: [proposalReason({reason}, language), content.instructions, t.terms(binding).join(' · ')],
+        actions: [...(allowingHelps({binding, reason}) ? [{label: t('allowAlways'), operation: allow(binding)}] : []),
+          {label: t('gotIt'), operation: {kind: 'acknowledge', taskId} as Operation}]};
+    }),
+  ];
+  // One item shows its actions at once; several stay one row each until opened.
+  const waiting = waitingItems.length > 0 && <ListGroup title={t('waitingSection')}>
+    {waitingItems.flatMap(item => {
+      const alone = waitingItems.length === 1, open = alone || openProposal === item.id;
+      const meta = [t.source(item.binding.source), conversation(item.binding.threadId), t.elapsed(elapsedTime(item.at, clock))].join(' · ');
+      const row = <ListRow key={item.id} type={alone ? 'info' : 'nav'} label={item.title} note={meta}
+        onPress={alone ? undefined : () => setOpenProposal(open ? null : item.id)} />;
       if (!open) return [row];
-      return [row, <View key={`${proposal.taskId}-body`} testID={`waiting-${proposal.taskId}`} style={{paddingBottom: space.standard, gap: space.regular}}>
-        {detail.map((line, index) => <TakuText key={index} variant="caption/12-compact" color="secondary" numberOfLines={2}>{line}</TakuText>)}
-        <View style={{flexDirection: 'row', gap: space.small}}>
-          <Button label={sending === 'confirm' ? t('loading') : t('confirm')} hierarchy="primary" fill disabled={busy}
-            onPress={() => void run({kind: 'confirm', taskId: proposal.taskId})} />
-          <Button label={sending === 'decline' ? t('loading') : t('dismiss')} hierarchy="secondary" fill disabled={busy}
-            onPress={() => void run({kind: 'decline', taskId: proposal.taskId})} />
+      return [row, <View key={`${item.id}-body`} testID={`waiting-${item.id}`} style={{paddingBottom: space.standard, gap: space.regular}}>
+        {item.lines.filter(Boolean).map((line, index) => <TakuText key={index} variant="caption/12-compact" color="secondary">{line}</TakuText>)}
+        <View style={{flexDirection: item.actions.length > 2 ? 'column' : 'row', gap: space.small}}>
+          {item.actions.map(({label, operation}, index) => <Button key={label} label={pending && sameOperation(pending, operation) ? t('loading') : label}
+            hierarchy={index === 0 ? 'primary' : 'secondary'} fill={item.actions.length <= 2} disabled={busy} onPress={() => void run(operation)} />)}
         </View>
       </View>];
     })}
@@ -533,7 +561,7 @@ export function ProactiveEventsScreen({repository, mainThread, threads, pollMs =
           onChange={next => void run({kind: 'cadence', id: binding.id, cadence: next})} /> : null}
         {/* A silent subscription never wakes: there is nothing to ask before, and nothing a wake may do. */}
         {!silent && !live ? <Segmented testID={`wake-${binding.id}`} label={t('wakeLabel')} disabled={busy} pending={wake?.kind === 'wake' ? wake.authorization : null}
-          value={binding.authorization === 'preauthorized' ? 'preauthorized' : 'proposal'}
+          value={binding.authorization === 'preauthorized' ? 'preauthorized' : 'proposal'} hint={t.terms(binding).join(' · ') || undefined}
           options={[{value: 'proposal', label: t('wakeAsk')}, {value: 'preauthorized', label: t('wakeAuto')}]}
           onChange={authorization => void run({kind: 'wake', id: binding.id, authorization})} /> : null}
         {!silent && !live ? <Segmented testID={`permission-${binding.id}`} label={t('permissionLabel')} disabled={busy}

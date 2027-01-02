@@ -12,8 +12,8 @@
 
 // ---- Gateway contract (must match AgentGatewayProtocol.EVENT_OPERATIONS and ProactiveEvents.CONTROL_FIELDS) ----
 
-export type EventOperation = 'status' | 'list' | 'set' | 'delete' | 'authorize' | 'proposals' | 'confirm' | 'decline' | 'log';
-export const EVENT_OPERATIONS: readonly EventOperation[] = ['status', 'list', 'set', 'delete', 'authorize', 'proposals', 'confirm', 'decline', 'log'];
+export type EventOperation = 'status' | 'list' | 'set' | 'delete' | 'authorize' | 'proposals' | 'confirm' | 'decline' | 'acknowledge' | 'log';
+export const EVENT_OPERATIONS: readonly EventOperation[] = ['status', 'list', 'set', 'delete', 'authorize', 'proposals', 'confirm', 'decline', 'acknowledge', 'log'];
 
 export type EventCadence = 'immediate' | 'batch' | 'silent_buffer';
 /** `wait` belongs to an agent's one-shot wait; the user surface writes the other two. */
@@ -24,6 +24,10 @@ export const EVENT_CADENCES: readonly EventCadence[] = ['immediate', 'batch', 's
 /** The bus's `doNotDisturb`: wakes that fall inside it wait for its end. Local wall clock, `HH:mm`. */
 export interface QuietHours {start: string; end: string; timeZone: string}
 export interface CronSchedule {expr: string; timeZone: string; nextFireAt: number; lastFiredAt: number}
+
+/** What a schedule's wake may do beyond reading what is on the device (`EventExecutionScope`). Empty: nothing more. */
+export type ScopeCapability = 'background_apps' | 'web_lookup';
+export interface ExecutionScope {capabilities: ScopeCapability[]; packages: string[]}
 
 export interface EventBinding {
   id: string;
@@ -46,8 +50,12 @@ export interface EventBinding {
   createdAt: number;
   updatedAt: number;
   revision: number;
+  /** How many answers its question got without changing the binding: an answer names the one that was open when it was given. */
+  decision: number;
   quietHours: QuietHours | null;
   cron: CronSchedule | null;
+  /** What allowing this schedule would permit; the bus puts it into force only with the user's grant. */
+  requestedScope: ExecutionScope;
   /** Deliveries waiting for their timer, and events held for the next turn. Zero outside a `list` row. */
   pending: number;
   buffered: number;
@@ -60,8 +68,25 @@ export interface EventProposal {
   threadId: string;
   eventIds: string[];
   createdAt: number;
+  /** When it last asked: a snoozed proposal that returns has a whole answer window again. */
+  proposedAt: number;
   /** The binding as it was when the wake became due. */
   binding: EventBinding;
+}
+
+/** Why a run stopped before it was done: the task's stable message code, its own detail and its message. */
+export interface BlockedReason {code: string; detail: string; message: string}
+/** The latest run of a binding, where it stopped because it needs the user. */
+export interface BlockedRun extends EventProposal {reason: BlockedReason}
+
+/** Everything of the bus that waits for the user. */
+export interface EventWaiting {
+  proposals: EventProposal[];
+  /** Runs put off until later on the bus: nothing to show yet, but they are their bindings' newest runs. */
+  held: EventProposal[];
+  /** Schedules an agent made or changed that the user has not answered yet. */
+  grants: EventBinding[];
+  blocked: BlockedRun[];
 }
 
 export interface EventRecord {
@@ -82,6 +107,8 @@ export interface EventStatus {
   pendingDeliveries: number;
   bufferedDeliveries: number;
   openProposals: number;
+  pendingGrants: number;
+  blockedRuns: number;
   limits: {bindingsPerConversation: number; bindings: number; proposalTtlMs: number; batchWindowMs: [number, number]; quietWindowMs: [number, number]};
   firstPartySources: EventSourceEntry[];
 }
@@ -112,10 +139,11 @@ export interface EventParams {
   list: {threadId?: string};
   set: EventBindingSpec;
   delete: {id: string};
-  authorize: {id: string; authorization: 'preauthorized' | 'proposal'; permissionMode?: EventPermissionMode; expectedRevision?: number};
+  authorize: {id: string; authorization: 'preauthorized' | 'proposal'; permissionMode?: EventPermissionMode; expectedRevision?: number; expectedDecision?: number};
   proposals: Record<string, never>;
-  confirm: {taskId: string; permissionMode?: EventPermissionMode};
+  confirm: {taskId: string; expectedRevision: number; always?: true};
   decline: {taskId: string};
+  acknowledge: {taskId: string};
   log: {limit?: number; payloads?: boolean};
 }
 
@@ -128,19 +156,27 @@ export type EventResult<T> = {ok: true; value: T} | {ok: false; code: EventError
 
 export interface ConfirmReceipt {taskId: string; state: 'queued'; permissionMode: EventPermissionMode}
 export interface DeclineReceipt {taskId: string; state: 'declined'}
+export interface AcknowledgeReceipt {taskId: string; state: 'acknowledged'}
 export interface DeleteReceipt {deleted: string; droppedDeliveries: number}
+
+/** The binding an answer is about, with the revision and the question the user saw. */
+export type SeenBinding = Pick<EventBinding, 'id' | 'revision' | 'decision'>;
 
 export interface ProactiveEventsRepository {
   status(): Promise<EventResult<EventStatus>>;
   bindings(threadId?: string): Promise<EventResult<EventBinding[]>>;
-  proposals(): Promise<EventResult<EventProposal[]>>;
+  waiting(): Promise<EventResult<EventWaiting>>;
   /** Recent events, newest first, at most 200. Payloads only when asked. */
   log(limit: number, payloads: boolean): Promise<EventResult<EventRecord[]>>;
   save(spec: EventBindingSpec): Promise<EventResult<EventBinding>>;
   remove(id: string): Promise<EventResult<DeleteReceipt>>;
-  authorize(id: string, authorization: 'preauthorized' | 'proposal', permissionMode?: EventPermissionMode, expectedRevision?: number): Promise<EventResult<EventBinding>>;
-  confirm(taskId: string, permissionMode?: EventPermissionMode): Promise<EventResult<ConfirmReceipt>>;
+  /** Allows [binding] or takes that back, as the user saw it. Without [permissionMode] it keeps its own. */
+  authorize(binding: SeenBinding, authorization: 'preauthorized' | 'proposal', permissionMode?: EventPermissionMode): Promise<EventResult<EventBinding>>;
+  /** Runs a proposal made under [expectedRevision] of its binding: this once, or with [always] the binding from now on too. */
+  confirm(taskId: string, expectedRevision: number, always: boolean): Promise<EventResult<ConfirmReceipt>>;
   decline(taskId: string): Promise<EventResult<DeclineReceipt>>;
+  /** The user has seen why a run stopped. */
+  acknowledge(taskId: string): Promise<EventResult<AcknowledgeReceipt>>;
 }
 
 export const eventFailure = (code: EventErrorCode, message: string = code): {ok: false; code: EventErrorCode; message: string} => ({ok: false, code, message});
@@ -154,13 +190,13 @@ export function normalizeEventError(code: unknown): EventErrorCode {
   if (code === 'NATIVE_UNAVAILABLE' || code === 'GATEWAY_UNAVAILABLE' || code === 'RUNTIME_UNAVAILABLE' || code === 'EVENT_BUS_UNAVAILABLE'
     || code === 'SOURCE_UNAVAILABLE' || code === 'BUSY' || code === 'UNAVAILABLE') return 'UNAVAILABLE';
   if (code === 'EVENT_BINDING_NOT_FOUND' || code === 'EVENT_WAKE_NOT_FOUND') return 'NOT_FOUND';
-  if (code === 'EVENT_BINDING_STALE_REVISION') return 'STALE';
+  if (code === 'EVENT_BINDING_STALE_REVISION' || code === 'EVENT_REVISION_REQUIRED') return 'STALE';
   if (code === 'EVENT_PROPOSAL_NOT_OPEN') return 'CLOSED';
   if (code === 'EVENT_BINDING_CAPACITY' || code === 'EVENT_STORE_FULL') return 'CAPACITY';
   if (code === 'EVENT_CRON_INVALID' || code === 'EVENT_CRON_NEVER_FIRES' || code === 'EVENT_TIMEZONE_INVALID') return 'INVALID_SCHEDULE';
   if (code === 'EVENT_DND_INVALID') return 'INVALID_QUIET_HOURS';
   if (code === 'EVENT_THREAD_INVALID') return 'NO_CONVERSATION';
-  if (code === 'PERMISSION_DENIED' || code === 'EVENT_SOURCE_USER_GRANT_REQUIRED' || code === 'EVENT_AUTHORIZATION_USER_ONLY' || code === 'EVENT_BINDING_USER_OWNED') return 'PERMISSION_DENIED';
+  if (code === 'PERMISSION_DENIED' || code === 'EVENT_SOURCE_USER_GRANT_REQUIRED' || code === 'EVENT_AUTHORIZATION_USER_ONLY' || code === 'UI_CONFIRMATION_REQUIRED' || code === 'EVENT_BINDING_USER_OWNED') return 'PERMISSION_DENIED';
   if (code === 'INVALID_RESPONSE') return 'INVALID_RESPONSE';
   if (code.startsWith('INVALID_') || /^EVENT_[A-Z_]+_(INVALID|TOO_LONG|OUT_OF_RANGE|RESERVED|IMMUTABLE)$/.test(code)) return 'INVALID_ARGUMENT';
   return 'OPERATION_FAILED';
@@ -195,20 +231,30 @@ function cronSchedule(value: unknown): CronSchedule | null | undefined {
   return {expr: text(cron.expr).trim(), timeZone: text(cron.timeZone), nextFireAt: count(cron.nextFireAt), lastFiredAt: count(cron.lastFiredAt)};
 }
 
+/** A scope the page can name in full, or undefined: the user is never asked to allow something it cannot show. */
+function executionScope(value: unknown): ExecutionScope | undefined {
+  if (value === undefined || value === null) return {capabilities: [], packages: []};
+  const scope = fields(value), capabilities = scope?.capabilities, packages = scope?.packages ?? [];
+  if (!Array.isArray(capabilities) || !capabilities.every((item): item is ScopeCapability => item === 'background_apps' || item === 'web_lookup')) return undefined;
+  if (!Array.isArray(packages) || !packages.every((item): item is string => typeof item === 'string' && item.length > 0)) return undefined;
+  return capabilities.includes('background_apps') === packages.length > 0 ? {capabilities, packages} : undefined;
+}
+
 /** One binding as the bus stores it, or null when a field that decides what it does is unreadable. */
 export function parseBinding(value: unknown): EventBinding | null {
   const row = fields(value);
   if (!row || !/^[a-z]+_\d+$/.test(text(row.id)) || !isThreadId(row.threadId) || !text(row.source) || !text(row.matchKey)) return null;
   if (!isCadence(row.cadence) || !isAuthorization(row.authorization) || !isPermissionMode(row.permissionMode) || typeof row.enabled !== 'boolean') return null;
   const window = quietHours(row.doNotDisturb), cron = cronSchedule(row.cron);
-  if (window === undefined || cron === undefined) return null;
+  const requestedScope = executionScope(row.requestedScope);
+  if (window === undefined || cron === undefined || requestedScope === undefined) return null;
   return {
     id: text(row.id), threadId: row.threadId, source: text(row.source), matchKey: text(row.matchKey), cadence: row.cadence,
     debounceMs: count(row.debounceMs), batchWindowMs: count(row.batchWindowMs), quietWindowMs: count(row.quietWindowMs),
     authorization: row.authorization, permissionMode: row.permissionMode, label: text(row.label).trim(), instructions: text(row.instructions),
     enabled: row.enabled, once: row.once === true, expiresAt: row.once === true && count(row.expiresAt) > 0 ? count(row.expiresAt) : null,
-    createdBy: row.createdBy === 'agent' ? 'agent' : 'user', createdAt: count(row.createdAt), updatedAt: count(row.updatedAt), revision: count(row.revision),
-    quietHours: window, cron, pending: count(row.pending), buffered: count(row.buffered),
+    createdBy: row.createdBy === 'agent' ? 'agent' : 'user', createdAt: count(row.createdAt), updatedAt: count(row.updatedAt), revision: count(row.revision), decision: count(row.decision),
+    quietHours: window, cron, requestedScope, pending: count(row.pending), buffered: count(row.buffered),
   };
 }
 
@@ -235,19 +281,42 @@ export function parseSavedBinding(raw: unknown): EventResult<EventBinding> {
   return binding ? {ok: true, value: binding} : invalid('binding');
 }
 
-/** `proposals`: open proposals only. One that cannot be read is refused with the whole answer: it waits on the user. */
-export function parseProposals(raw: unknown): EventResult<EventProposal[]> {
-  const rows = fields(raw)?.proposals;
-  if (!Array.isArray(rows)) return invalid('proposals');
-  const proposals: EventProposal[] = [];
+/** One wake of a binding, with the binding as it was then. */
+function parseWake(row: Fields | null): EventProposal | null {
+  const binding = parseBinding(row?.binding);
+  if (!row || !binding || !/^\d{1,19}$/.test(text(row.taskId)) || !isThreadId(row.threadId) || !Array.isArray(row.eventIds)) return null;
+  const createdAt = count(row.createdAt);
+  return {taskId: text(row.taskId), bindingId: text(row.bindingId) || binding.id, threadId: row.threadId,
+    eventIds: row.eventIds.filter((id): id is string => typeof id === 'string' && id.length > 0), createdAt,
+    // A bus from before proposals could be put off names only when it was made.
+    proposedAt: count(row.proposedAt) || createdAt, binding};
+}
+
+/**
+ * `proposals`: what waits for the user. One entry that cannot be read refuses the whole answer. A bus
+ * from before schedule grants answers with its proposals only.
+ */
+export function parseWaiting(raw: unknown): EventResult<EventWaiting> {
+  const root = fields(raw), rows = root?.proposals, asked = root?.grants ?? [], stopped = root?.blocked ?? [];
+  if (!Array.isArray(rows) || !Array.isArray(asked) || !Array.isArray(stopped)) return invalid('proposals');
+  const waiting: EventWaiting = {proposals: [], held: [], grants: [], blocked: []};
   for (const item of rows) {
-    const row = fields(item), binding = parseBinding(row?.binding);
-    if (!row || !binding || !/^\d{1,19}$/.test(text(row.taskId)) || !isThreadId(row.threadId) || !Array.isArray(row.eventIds)) return invalid('proposal');
-    if (text(row.state) !== 'proposed') continue;
-    proposals.push({taskId: text(row.taskId), bindingId: text(row.bindingId) || binding.id, threadId: row.threadId,
-      eventIds: row.eventIds.filter((id): id is string => typeof id === 'string' && id.length > 0), createdAt: count(row.createdAt), binding});
+    const row = fields(item), proposal = parseWake(row);
+    if (!row || !proposal) return invalid('proposal');
+    if (text(row.state) === 'proposed') waiting.proposals.push(proposal);
+    else if (text(row.state) === 'snoozed') waiting.held.push(proposal);
   }
-  return {ok: true, value: proposals};
+  for (const item of asked) {
+    const binding = parseBinding(item);
+    if (!binding?.cron) return invalid('grant');
+    waiting.grants.push(binding);
+  }
+  for (const item of stopped) {
+    const row = fields(item), wake = parseWake(row), reason = fields(row?.reason) ?? {};
+    if (!wake) return invalid('blocked run');
+    waiting.blocked.push({...wake, reason: {code: text(reason.code), detail: text(reason.detail), message: text(reason.message)}});
+  }
+  return {ok: true, value: waiting};
 }
 
 /** `log`: informational, so an unreadable record is dropped instead of failing the read. */
@@ -285,6 +354,7 @@ export function parseStatus(raw: unknown): EventResult<EventStatus> {
   return {ok: true, value: {
     bindings: count(value.bindings), events: count(value.events), pendingDeliveries: count(value.pendingDeliveries),
     bufferedDeliveries: count(value.bufferedDeliveries), openProposals: count(value.openProposals),
+    pendingGrants: count(value.pendingGrants), blockedRuns: count(value.blockedRuns),
     limits: {
       bindingsPerConversation: count(limits.bindingsPerConversation) || 32, bindings: count(limits.bindings) || 256,
       proposalTtlMs: count(limits.proposalTtlMs) || PROPOSAL_TTL_MS,
@@ -302,6 +372,10 @@ export function parseConfirm(raw: unknown): EventResult<ConfirmReceipt> {
 export function parseDecline(raw: unknown): EventResult<DeclineReceipt> {
   const value = fields(raw);
   return value && text(value.taskId) && value.state === 'declined' ? {ok: true, value: {taskId: text(value.taskId), state: 'declined'}} : invalid('decline');
+}
+export function parseAcknowledge(raw: unknown): EventResult<AcknowledgeReceipt> {
+  const value = fields(raw);
+  return value && text(value.taskId) && value.state === 'acknowledged' ? {ok: true, value: {taskId: text(value.taskId), state: 'acknowledged'}} : invalid('acknowledge');
 }
 export function parseDelete(raw: unknown): EventResult<DeleteReceipt> {
   const value = fields(raw);
@@ -345,10 +419,12 @@ export function defaultBindingSpec(source: P0Source, threadId: string, status?: 
 /**
  * The body that moves [binding] to [cadence]. The bus clears a cadence's timers when a binding
  * leaves it, so going (back) to a digest sends them again: the ones this binding last had when
- * [remembered], otherwise the page's defaults.
+ * [remembered], otherwise the page's defaults. Any change withdraws a binding's grant unless the
+ * user's own edit states it again, which this one does for a binding that runs by itself.
  */
 export function cadenceSpec(binding: EventBinding, cadence: EventCadence, remembered?: {batchWindowMs: number; quietWindowMs: number}): EventBindingSpec {
-  const base: EventBindingSpec = {id: binding.id, expectedRevision: binding.revision, cadence};
+  const base: EventBindingSpec = {id: binding.id, expectedRevision: binding.revision, cadence,
+    ...(binding.authorization === 'preauthorized' ? {authorization: 'preauthorized' as const} : {})};
   if (cadence !== 'batch') return base;
   const windows = remembered && (remembered.batchWindowMs > 0 || remembered.quietWindowMs > 0) ? remembered : DIGEST_WINDOWS;
   return {...base, ...(windows.batchWindowMs > 0 ? {batchWindowMs: windows.batchWindowMs} : {}), ...(windows.quietWindowMs > 0 ? {quietWindowMs: windows.quietWindowMs} : {})};
@@ -567,16 +643,24 @@ export function eventDigest(event: EventRecord): EventDigest {
   }
 }
 
-// ---- Proposals in the chat ----
+// ---- What waits for the user, in the chat ----
 
 /**
- * Where a proposal is: waiting for the user, on its way to the bus, or (once confirmed) the queued
- * job the task service runs like any other. `failed` keeps the task's own message.
+ * Where a card is: waiting for the user, on its way to the bus, or (once confirmed) the queued job
+ * the task service runs like any other. `failed` and `blocked` keep why it ended: a blocked run
+ * stopped because it needs the user.
  */
-export type ProposalPhase = 'open' | 'confirming' | 'declining' | 'queued' | 'running' | 'failed';
+export type ProposalPhase = 'open' | 'confirming' | 'declining' | 'queued' | 'running' | 'failed' | 'blocked';
+/** How far the user's yes goes: this run only, or the schedule from now on. */
+export type GrantReach = 'once' | 'always';
+
+/** A schedule's question is about one revision of it: a changed schedule asks anew. */
+export const grantId = (binding: Pick<EventBinding, 'id' | 'revision'>): string => `${binding.id}@${binding.revision}`;
 
 export interface ProposalView {
-  taskId: string;
+  /** The card's own identity: the wake's task, or [grantId] of a schedule that asks before any wake exists. */
+  id: string;
+  kind: 'wake' | 'grant';
   threadId: string;
   binding: EventBinding;
   createdAt: number;
@@ -591,9 +675,12 @@ export interface ProposalView {
   snoozedUntil: number;
   /** The action the gateway last refused for this proposal. */
   refused: '' | 'confirm' | 'decline';
-  /** The task's message once its run failed. */
-  message: string;
+  /** Why its run ended, once it failed or was blocked. */
+  reason: BlockedReason | null;
 }
+
+/** Cards that want something from the user now; the others only report on a run. */
+export const needsAnswer = (view: Pick<ProposalView, 'phase'>): boolean => view.phase !== 'queued' && view.phase !== 'running' && view.phase !== 'failed';
 
 export const SNOOZE_MS = 3_600_000;
 /** A proposal is never folded past this long before the bus closes it. */
@@ -623,7 +710,7 @@ export function proposalEvents(proposal: Pick<EventProposal, 'eventIds'>, known:
  * arrives next to the composer.
  */
 export function proposalsFor(views: readonly ProposalView[], page: {threadId: string; main: boolean}): ProposalView[] {
-  return views.filter(view => page.main || view.threadId === page.threadId).sort((a, b) => a.createdAt - b.createdAt || a.taskId.localeCompare(b.taskId));
+  return views.filter(view => page.main || view.threadId === page.threadId).sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
 }
 
 // ---- The wake turn in the conversation ----

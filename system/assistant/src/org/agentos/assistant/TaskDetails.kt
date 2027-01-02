@@ -75,6 +75,9 @@ internal object TaskDetails {
             .put("state", state.optString("state"))
             .put("prompt", request.optString("displayPrompt", state.optString("prompt")))
             .put("message", state.optString("message"))
+        // The screens word Taku's own messages by these, in the user's language.
+        for (field in arrayOf("messageCode", "messageDetail"))
+            state.optString(field).takeIf(String::isNotEmpty)?.let { result.put(field, it) }
         val thread = (request.opt("conversationId") as? String)?.takeIf(AgentGatewayProtocol::isUuid)
         if (thread != null) {
             result.put("threadId", thread)

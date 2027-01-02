@@ -7,12 +7,14 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.text.Layout
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityManager
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.ScrollView
@@ -59,13 +61,53 @@ object TakuWindows {
 
 enum class TakuToastTone { SUCCESS, ERROR, INFO }
 
+/** The one thing a toast offers to do, such as Undo or Change. */
+class TakuToastAction(@JvmField val label: CharSequence, @JvmField val onClick: Runnable)
+
 /**
  * A one-line status pill: a 6dp tone dot and the message over the popup surface. The design sets no
- * position or duration; [show] places it above the bottom edge for [durationMs].
+ * position or duration; [show] places it above the bottom edge. With a [TakuToastAction] the message
+ * can take two lines beside a compact button, and the toast stays longer.
  */
 object TakuToast {
+    private const val MESSAGE_MS = 3000L
+    private const val ACTION_MS = 5000L
+
     @JvmStatic
-    fun view(context: Context, tone: TakuToastTone, message: CharSequence, colors: TakuColors): View {
+    fun view(context: Context, tone: TakuToastTone, message: CharSequence, colors: TakuColors): View =
+        pill(context, tone, message, colors)
+
+    /** The toast with its action; [action] runs once, on the first click. A host that shows this view itself removes it. */
+    @JvmStatic
+    fun view(context: Context, tone: TakuToastTone, message: CharSequence, colors: TakuColors, action: TakuToastAction): View {
+        val pill = pill(context, tone, message, colors)
+        val text = pill.getChildAt(pill.childCount - 1) as TextView
+        text.isSingleLine = false
+        text.maxLines = 2
+        text.ellipsize = TextUtils.TruncateAt.END
+        // Of a message and a button too wide together, the message gives way.
+        text.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        val edge = TakuTheme.dpInt(context, TakuSpace.SMALL)
+        pill.setPaddingRelative(pill.paddingStart, edge, edge, edge)
+        // The button colors itself from the views above it, and must match the pill it was given.
+        TakuTheme.setAppearance(pill, if (colors === TakuColors.DARK) TakuTheme.Appearance.DARK else TakuTheme.Appearance.LIGHT)
+        var taken = false
+        pill.addView(TakuButton(context).apply {
+            hierarchy = TakuButtonHierarchy.SECONDARY
+            size = TakuButtonSize.COMPACT
+            this.text = action.label
+            refresh()
+            setOnClickListener {
+                if (taken) return@setOnClickListener
+                taken = true
+                action.onClick.run()
+            }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { marginStart = TakuTheme.dpInt(context, TakuSpace.REGULAR) })
+        return pill
+    }
+
+    private fun pill(context: Context, tone: TakuToastTone, message: CharSequence, colors: TakuColors): LinearLayout {
         val pill = LinearLayout(context)
         pill.orientation = LinearLayout.HORIZONTAL
         pill.gravity = Gravity.CENTER_VERTICAL
@@ -95,17 +137,64 @@ object TakuToast {
 
     @JvmStatic
     @JvmOverloads
-    fun show(anchor: View, tone: TakuToastTone, message: CharSequence, durationMs: Long = 3000): PopupWindow {
-        val context = anchor.context
-        val window = PopupWindow(view(context, tone, message, TakuTheme.colors(anchor)),
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, false)
-        window.setBackgroundDrawable(ColorDrawable(0))
+    fun show(anchor: View, tone: TakuToastTone, message: CharSequence, durationMs: Long = MESSAGE_MS): PopupWindow {
+        val window = ToastWindow(view(anchor.context, tone, message, TakuTheme.colors(anchor)), ViewGroup.LayoutParams.WRAP_CONTENT)
         window.isTouchable = false
-        window.showAtLocation(anchor.rootView, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0,
-            TakuTheme.dpInt(context, TakuSize.TOUCH_TARGET + TakuSpace.STANDARD))
-        Handler(Looper.getMainLooper()).postDelayed({ if (window.isShowing) window.dismiss() }, durationMs)
+        window.show(anchor, durationMs)
         return window
     }
+
+    /**
+     * Shows the toast with [action]. Its button closes the toast, then runs the action, once. Touches
+     * beside the toast reach the app, and a keyboard stays open. It stays for [durationMs], or longer
+     * where accessibility settings ask for more time to act.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun show(anchor: View, tone: TakuToastTone, message: CharSequence, action: TakuToastAction, durationMs: Long = ACTION_MS): PopupWindow {
+        val context = anchor.context
+        lateinit var window: ToastWindow
+        val pill = view(context, tone, message, TakuTheme.colors(anchor), TakuToastAction(action.label) {
+            window.dismiss()
+            action.onClick.run()
+        })
+        val room = context.resources.displayMetrics.widthPixels - 2 * TakuTheme.dpInt(context, TakuSpace.STANDARD)
+        pill.measure(View.MeasureSpec.makeMeasureSpec(room, View.MeasureSpec.AT_MOST), View.MeasureSpec.UNSPECIFIED)
+        window = ToastWindow(pill, pill.measuredWidth)
+        val time = context.getSystemService(AccessibilityManager::class.java)?.getRecommendedTimeoutMillis(durationMs.toInt(),
+            AccessibilityManager.FLAG_CONTENT_TEXT or AccessibilityManager.FLAG_CONTENT_CONTROLS)?.toLong() ?: durationMs
+        window.show(anchor, time)
+        return window
+    }
+}
+
+/** A toast's window. It closes after a while, or with the window it is over, and then holds on to neither. */
+private class ToastWindow(pill: View, width: Int) :
+    PopupWindow(pill, width, ViewGroup.LayoutParams.WRAP_CONTENT, false), View.OnAttachStateChangeListener {
+    private val timer = Handler(Looper.getMainLooper())
+    private val timeout = Runnable { dismiss() }
+    private var host: View? = null
+
+    fun show(anchor: View, durationMs: Long) {
+        // Not the anchor itself: a toast about a removed row stays after the row is gone.
+        val root = anchor.rootView
+        setBackgroundDrawable(ColorDrawable(0))
+        showAtLocation(root, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 0,
+            TakuTheme.dpInt(anchor.context, TakuSize.TOUCH_TARGET + TakuSpace.STANDARD))
+        host = root
+        root.addOnAttachStateChangeListener(this)
+        timer.postDelayed(timeout, durationMs)
+    }
+
+    override fun dismiss() {
+        timer.removeCallbacks(timeout)
+        host?.removeOnAttachStateChangeListener(this)
+        host = null
+        super.dismiss()
+    }
+
+    override fun onViewAttachedToWindow(view: View) = Unit
+    override fun onViewDetachedFromWindow(view: View) = dismiss()
 }
 
 /**
@@ -158,6 +247,7 @@ private fun title(context: Context, text: CharSequence, colors: TakuColors,
 class TakuDialog @JvmOverloads constructor(context: Context, private val flatSurface: Int? = null) : Dialog(context) {
     private val colors = TakuTheme.colors(context)
     private val card = overlayCard(context, colors, glass = null)
+    private val viewport = scrollingContent(context)
     @JvmField val cancelButton = TakuButton(context)
     @JvmField val confirmButton = TakuButton(context)
     private val actionGap = TakuTheme.dpInt(context, TakuSpace.SMALL)
@@ -190,6 +280,8 @@ class TakuDialog @JvmOverloads constructor(context: Context, private val flatSur
     private var confirmLabel: CharSequence = ""
     private var busyLabel: CharSequence? = null
     private var glass = false
+    private var refitsForKeyboard = false
+    private val keyboardFit = KeyboardFit()
 
     init {
         requestWindowFeature(Window.FEATURE_NO_TITLE)
@@ -230,6 +322,7 @@ class TakuDialog @JvmOverloads constructor(context: Context, private val flatSur
     fun setContent(title: CharSequence, message: CharSequence?, cancel: CharSequence, confirm: CharSequence,
                    onConfirm: Runnable, destructive: Boolean = false, body: View? = null, busy: CharSequence? = null) {
         card.removeAllViews()
+        viewport.removeAllViews()
         addText(title(context, title, colors, if (flatSurface != null) TakuText.TITLE_18 else TakuText.LABEL_16_TALL))
         if (message != null) addText(TextView(context).apply {
             text = message
@@ -244,6 +337,23 @@ class TakuDialog @JvmOverloads constructor(context: Context, private val flatSur
         confirmButton.hierarchy = if (destructive) TakuButtonHierarchy.DESTRUCTIVE else TakuButtonHierarchy.PRIMARY
         confirmButton.setOnClickListener { onConfirm.run() }
         card.addView(buttons)
+        refitsForKeyboard = false
+    }
+
+    /**
+     * Puts [content] between the title and the actions: fields, an excerpt card, a group of choices.
+     * The dialog stays clear of the keyboard; content taller than the room left scrolls between the
+     * title and the actions, which stay in view. Content that scrolls itself goes in [setContent]'s body.
+     */
+    @JvmOverloads
+    fun setCustomContent(title: CharSequence, content: View, cancel: CharSequence, confirm: CharSequence,
+                         onConfirm: Runnable, destructive: Boolean = false, busy: CharSequence? = null) {
+        // First, as it frees [content] from where an earlier call put it.
+        setContent(title, null, cancel, confirm, onConfirm, destructive, viewport, busy)
+        viewport.addView(content, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        viewport.scrollTo(0, 0)
+        viewport.layoutParams = (viewport.layoutParams as LinearLayout.LayoutParams).apply { weight = 1f }
+        refitsForKeyboard = true
     }
 
     fun setBusy(busy: Boolean) {
@@ -265,6 +375,7 @@ class TakuDialog @JvmOverloads constructor(context: Context, private val flatSur
             TakuWindows.scrim(window, TakuBlur.SM)
             if (glass) TakuWindows.glass(window, TakuGlassPreset.LIGHT.frost, TakuRadius.SHEETS)
         }
+        if (refitsForKeyboard) refitForKeyboard(window, keyboardFit)
     }
 }
 
@@ -286,6 +397,24 @@ internal class KeyboardFit {
     }
 }
 
+/** Lays the dialog's [window] out again whenever the keyboard changes the room it has ([KeyboardFit]). */
+private fun Dialog.refitForKeyboard(window: Window, fit: KeyboardFit) {
+    window.decorView.setOnApplyWindowInsetsListener { decor, insets ->
+        val keyboard = WindowInsets.Type.ime()
+        // Resubmitting the attributes, even unchanged, makes Android lay this window out again.
+        if (fit.needsLayout(insets.isVisible(keyboard), insets.getInsets(keyboard).bottom)) {
+            onWindowAttributesChanged(window.attributes)
+        }
+        decor.onApplyWindowInsets(insets)
+    }
+}
+
+/** The part of a dialog or sheet that scrolls when its window is too short for it. */
+private fun scrollingContent(context: Context) = ScrollView(context).apply {
+    isVerticalScrollBarEnabled = false
+    overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+}
+
 /**
  * A floating sheet near the bottom edge: title, content and a full-width Cancel (Figma Mobile / Bottom
  * Sheet). Selection sheets hold a [TakuListGroup] of select rows; action sheets hold [TakuMenuItem]s.
@@ -297,14 +426,12 @@ class TakuBottomSheet @JvmOverloads constructor(
 ) : Dialog(context) {
     private val colors = TakuTheme.colors(context)
     private val card = overlayCard(context, colors, glass = if (actions) TakuGlassPreset.SOFT else null)
-    private val body = ScrollView(context)
+    private val body = scrollingContent(context)
     private val keyboardFit = KeyboardFit()
     @JvmField val cancelButton = TakuButton(context)
 
     init {
         requestWindowFeature(Window.FEATURE_NO_TITLE)
-        body.isVerticalScrollBarEnabled = false
-        body.overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
         cancelButton.hierarchy = TakuButtonHierarchy.SECONDARY
         cancelButton.setOnClickListener { cancel() }
     }
@@ -385,22 +512,20 @@ class TakuBottomSheet @JvmOverloads constructor(
                 TakuWindows.glass(window, if (actions) TakuGlassPreset.SOFT.frost else TakuBlur.LG, cornerDp)
             }
         }
-        window.decorView.setOnApplyWindowInsetsListener { decor, insets ->
-            val keyboard = WindowInsets.Type.ime()
-            // Resubmitting the attributes, even unchanged, makes Android lay this window out again.
-            if (keyboardFit.needsLayout(insets.isVisible(keyboard), insets.getInsets(keyboard).bottom)) {
-                onWindowAttributesChanged(window.attributes)
-            }
-            decor.onApplyWindowInsets(insets)
-        }
+        refitForKeyboard(window, keyboardFit)
     }
 }
 
-/** The top bar: 40dp glass controls at both ends and a centered title (Figma Mobile / Header). */
+/**
+ * The top bar: 40dp glass controls at both ends and a centered title (Figma Mobile / Header). A second
+ * trailing control ([setSecondaryAction]) sits before the trailing one.
+ */
 class TakuHeader @JvmOverloads constructor(context: Context, attrs: android.util.AttributeSet? = null, defStyleAttr: Int = 0) :
     LinearLayout(context, attrs, defStyleAttr) {
     @JvmField val leading = TakuFloatingControl(context)
     @JvmField val trailing = TakuFloatingControl(context)
+    /** The second trailing control; it takes no space until [setSecondaryAction] shows it. */
+    @JvmField val trailingSecondary = TakuFloatingControl(context)
     private val title = TextView(context)
 
     init {
@@ -412,26 +537,62 @@ class TakuHeader @JvmOverloads constructor(context: Context, attrs: android.util
         minimumHeight = TakuTheme.dpInt(context, TakuSize.HEADER_HEIGHT)
         leading.size = TakuFloatingSize.MEDIUM
         trailing.size = TakuFloatingSize.MEDIUM
+        trailingSecondary.size = TakuFloatingSize.MEDIUM
         title.gravity = Gravity.CENTER
         title.isSingleLine = true
+        title.ellipsize = TextUtils.TruncateAt.END
         title.isAccessibilityHeading = true
         addView(leading)
         addView(title, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = gap; marginEnd = gap })
+        addView(trailingSecondary, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { marginEnd = gap })
         addView(trailing)
         leading.visibility = INVISIBLE
         trailing.visibility = INVISIBLE
+        trailingSecondary.visibility = GONE
         refresh()
     }
 
-    fun setTitle(text: CharSequence?) { title.text = text }
+    fun setTitle(text: CharSequence?) {
+        title.text = text
+        // In its fixed width the title may only redraw, and its place depends on how long it is.
+        requestLayout()
+    }
 
     /** Shows the leading or trailing control with [icon]; null hides it but keeps its space. */
-    fun setAction(trailingSide: Boolean, icon: TakuIcon?, description: CharSequence?, onClick: View.OnClickListener?) {
-        val control = if (trailingSide) trailing else leading
-        control.visibility = if (icon == null) INVISIBLE else VISIBLE
+    fun setAction(trailingSide: Boolean, icon: TakuIcon?, description: CharSequence?, onClick: View.OnClickListener?) =
+        bind(if (trailingSide) trailing else leading, INVISIBLE, icon, description, onClick)
+
+    /** Shows a second trailing control, before the trailing one, with [icon]; null removes it and its space. */
+    fun setSecondaryAction(icon: TakuIcon?, description: CharSequence?, onClick: View.OnClickListener?) =
+        bind(trailingSecondary, GONE, icon, description, onClick)
+
+    /** Marks the leading or trailing control with a brand dot, as for unread reminders. It is only seen: say it in the control's description too. */
+    fun setActionBadge(trailingSide: Boolean, shown: Boolean) {
+        (if (trailingSide) trailing else leading).badged = shown
+    }
+
+    /** [setActionBadge] for the second trailing control. */
+    fun setSecondaryActionBadge(shown: Boolean) {
+        trailingSecondary.badged = shown
+    }
+
+    private fun bind(control: TakuFloatingControl, hidden: Int, icon: TakuIcon?, description: CharSequence?, onClick: View.OnClickListener?) {
+        control.visibility = if (icon == null) hidden else VISIBLE
         if (icon != null) control.icon = icon
         control.contentDescription = description
         control.setOnClickListener(onClick)
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        super.onLayout(changed, l, t, r, b)
+        title.translationX = if (trailingSecondary.visibility == GONE) 0f else towardCenter()
+    }
+
+    /** With two controls on one side the title's space is off center: how far its text can move back to the middle. */
+    private fun towardCenter(): Float {
+        val text = title.layout ?: return 0f
+        val slack = maxOf(0, title.width - Math.ceil(text.getLineWidth(0).toDouble()).toInt()) / 2
+        return ((width - title.left - title.right) / 2).coerceIn(-slack, slack).toFloat()
     }
 
     fun refresh() = TakuTheme.text(title, TakuText.LABEL_18_TALL, TakuTheme.colors(this).labelsPrimary)

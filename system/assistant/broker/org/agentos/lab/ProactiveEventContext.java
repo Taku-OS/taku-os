@@ -148,6 +148,10 @@ final class ProactiveEventContext {
                 .append("Decide whether anything is worth doing; if nothing is, answer with one short line saying so. ")
                 .append("This turn runs with permission mode ").append(permissionMode)
                 .append("; any send, purchase, booking, deletion or other consequential write still requires confirm_action.");
+        JSONObject scope = wake.optJSONObject("executionScope");
+        if (!EventExecutionScope.isEmpty(scope))
+            out.append(" The user also allowed this schedule: ").append(canonical(scope)).append(", and nothing beyond it.");
+        out.append(" If the task cannot finish without the user, call events with action report_blocked; never answer as if it were done.");
         return out.toString();
     }
 }

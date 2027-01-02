@@ -36,7 +36,7 @@ public final class LiveInvitationTest {
                     .put("threadId", ProactiveEventBusTest.A).put("source", "live_tryon").put("matchKey", "*")
                     .put("authorization", "proposal"));
             String id = binding.getString("id");
-            rejects("EVENT_LIVE_INVITATION_POLICY", () -> bus.authorize(id, "preauthorized", "readOnly", 0));
+            rejects("EVENT_LIVE_INVITATION_POLICY", () -> bus.authorize(ProactiveEventBus.Caller.user(), id, "preauthorized", "readOnly", 0, null));
             rejects("EVENT_LIVE_INVITATION_POLICY", () -> bus.setBinding(ProactiveEventBus.Caller.user(),
                     new JSONObject().put("id", id).put("cadence", "silent_buffer")));
             check(bus.liveInvitationStatus().getBoolean("eligible"), "user grant enables invitations");

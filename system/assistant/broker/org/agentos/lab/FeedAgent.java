@@ -207,7 +207,8 @@ final class FeedAgent implements Connectors.Reminders {
             root.put("binding", events.setBinding(ProactiveEventBus.Caller.user(), spec.put("threadId", thread)).getString("id"));
         } else if (!binding.optString("cadence").equals(cadence) || !binding.optBoolean("enabled")
                 || binding.optJSONObject("doNotDisturb") == null || !zoneId.equals(binding.getJSONObject("doNotDisturb").optString("timeZone"))) {
-            events.setBinding(ProactiveEventBus.Caller.user(), spec.put("id", binding.getString("id")).put("enabled", true));
+            events.setBinding(ProactiveEventBus.Caller.user(), spec.put("id", binding.getString("id")).put("expectedRevision", binding.getLong("revision"))
+                    .put("expectedDecision", binding.optLong("decision")).put("enabled", true));
         }
         JSONObject cron = find(events, thread, root.optString("cron"));
         if (cron == null || !zoneId.equals(cron.optJSONObject("cron") == null ? "" : cron.getJSONObject("cron").optString("timeZone"))) {

@@ -28,6 +28,14 @@ mkdir -p "$task_out/classes"
  system/assistant/broker/org/agentos/lab/ProactiveEventBus.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventContext.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventJobs.java \
+ system/assistant/broker/org/agentos/lab/EventExecutionScope.java \
+ system/assistant/broker/org/agentos/lab/EventOutcome.java \
+ system/assistant/broker/org/agentos/lab/EventReach.java \
+ system/assistant/broker/org/agentos/lab/PhoneConfirmation.java \
+ system/assistant/broker/org/agentos/lab/WakeState.java \
+ system/assistant/broker/org/agentos/lab/EventTurn.java \
+ system/assistant/broker/org/agentos/lab/SensitiveActionConfirmation.java \
+ system/assistant/broker/org/agentos/lab/SmsConfirmation.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventSources.java \
  system/assistant/broker/org/agentos/lab/ConnectorSafety.java \
  system/assistant/broker/org/agentos/lab/DeviceContextGate.java \

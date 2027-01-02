@@ -2,14 +2,15 @@ import {
   eventFailure,
   isThreadId,
   normalizeEventError,
+  parseAcknowledge,
   parseBindings,
   parseConfirm,
   parseDecline,
   parseDelete,
   parseEvents,
-  parseProposals,
   parseSavedBinding,
   parseStatus,
+  parseWaiting,
   type EventBindingSpec,
   type EventOperation,
   type EventParams,
@@ -60,7 +61,7 @@ export function createNativeEventsRepository(call: CallEventGateway): ProactiveE
       if (threadId !== undefined && !isThreadId(threadId)) return eventFailure('INVALID_ARGUMENT', 'Invalid conversation');
       return run('list', threadId ? {threadId} : {}, parseBindings);
     },
-    proposals: () => run('proposals', {}, parseProposals),
+    waiting: () => run('proposals', {}, parseWaiting),
     log(limit, payloads) {
       const bounded = Math.max(1, Math.min(Number.isFinite(limit) ? Math.floor(limit) : MAX_LOG, MAX_LOG));
       return run('log', payloads ? {limit: bounded, payloads: true} : {limit: bounded}, parseEvents);
@@ -77,17 +78,21 @@ export function createNativeEventsRepository(call: CallEventGateway): ProactiveE
       if (!BINDING.test(id)) return eventFailure('INVALID_ARGUMENT', 'Invalid subscription');
       return run('delete', {id}, parseDelete);
     },
-    async authorize(id, authorization, permissionMode, expectedRevision) {
-      if (!BINDING.test(id)) return eventFailure('INVALID_ARGUMENT', 'Invalid subscription');
-      return run('authorize', {id, authorization, ...(permissionMode ? {permissionMode} : {}), ...(expectedRevision ? {expectedRevision} : {})}, parseSavedBinding);
+    async authorize({id, revision, decision}, authorization, permissionMode) {
+      if (!BINDING.test(id) || !(revision > 0)) return eventFailure('INVALID_ARGUMENT', 'Invalid subscription');
+      return run('authorize', {id, authorization, ...(permissionMode ? {permissionMode} : {}), expectedRevision: revision, expectedDecision: decision}, parseSavedBinding);
     },
-    async confirm(taskId, permissionMode) {
-      if (!TASK.test(taskId)) return eventFailure('INVALID_ARGUMENT', 'Invalid proposal');
-      return run('confirm', permissionMode ? {taskId, permissionMode} : {taskId}, parseConfirm);
+    async confirm(taskId, expectedRevision, always) {
+      if (!TASK.test(taskId) || !(expectedRevision > 0)) return eventFailure('INVALID_ARGUMENT', 'Invalid proposal');
+      return run('confirm', always ? {taskId, expectedRevision, always} : {taskId, expectedRevision}, parseConfirm);
     },
     async decline(taskId) {
       if (!TASK.test(taskId)) return eventFailure('INVALID_ARGUMENT', 'Invalid proposal');
       return run('decline', {taskId}, parseDecline);
+    },
+    async acknowledge(taskId) {
+      if (!TASK.test(taskId)) return eventFailure('INVALID_ARGUMENT', 'Invalid run');
+      return run('acknowledge', {taskId}, parseAcknowledge);
     },
   };
 }
@@ -97,6 +102,6 @@ async function unavailable<T>(): Promise<EventResult<T>> {
 }
 /** For surfaces without the native gateway (the web gallery before a fixture is chosen). */
 export const unavailableEventsRepository: ProactiveEventsRepository = {
-  status: unavailable, bindings: unavailable, proposals: unavailable, log: unavailable, save: unavailable,
-  remove: unavailable, authorize: unavailable, confirm: unavailable, decline: unavailable,
+  status: unavailable, bindings: unavailable, waiting: unavailable, log: unavailable, save: unavailable,
+  remove: unavailable, authorize: unavailable, confirm: unavailable, decline: unavailable, acknowledge: unavailable,
 };

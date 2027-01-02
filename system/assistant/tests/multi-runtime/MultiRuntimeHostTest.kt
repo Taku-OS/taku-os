@@ -688,9 +688,9 @@ object MultiRuntimeHostTest {
             attachment.put("mime","application/pdf")
             check(runCatching { prompt(true) }.exceptionOrNull()?.message == AcpPrompt.FILE_ERROR)
             for (mode in listOf("full","ask","readOnly")) {
-                check(AcpPrompt.permissionMode(request.put("permissionMode",mode).put("permission","auto")) == mode)
+                check(ProactiveEventJobs.turnPermission(request.put("permissionMode",mode).put("permission","auto")) == mode)
             }
-            check(runCatching { AcpPrompt.permissionMode(request.put("permissionMode","bad")) }.isFailure)
+            check(runCatching { ProactiveEventJobs.turnPermission(request.put("permissionMode","bad")) }.isFailure)
         } finally { base.deleteRecursively() }
     }
 
@@ -1161,6 +1161,7 @@ object MultiRuntimeHostTest {
                     writer.write("\n")
                     writer.flush()
                 }
+                var turnNumber = 0
                 fun textUpdate(sid: String, text: String) {
                     send(JSONObject().put("jsonrpc", "2.0").put("method", "session/update")
                         .put("params", JSONObject().put("sessionId", sid).put("update", JSONObject()
@@ -1249,6 +1250,20 @@ object MultiRuntimeHostTest {
                                     tool("tool_call", "fl-$tag-$i", "in_progress")
                                     tool("tool_call_update", "fl-$tag-$i", "completed")
                                 }
+                                send(JSONObject().put("id", id).put("result", JSONObject().put("stopReason", "end_turn")))
+                                continue
+                            }
+                            if (text.startsWith("receipts:")) {
+                                // One JSON array per call: its kind, its input and its answer; every call itself ends well.
+                                val calls = JSONArray(text.removePrefix("receipts:"))
+                                for (i in 0 until calls.length()) {
+                                    val (kind, input, answer) = (0..2).map { calls.getJSONArray(i).getString(it) }
+                                    update(JSONObject().put("sessionUpdate", "tool_call").put("toolCallId", "rc-$turnNumber-$i").put("title", "lookup").put("kind", kind)
+                                        .put("rawInput", JSONObject().put("query", input)).put("status", "in_progress"))
+                                    update(JSONObject().put("sessionUpdate", "tool_call_update").put("toolCallId", "rc-$turnNumber-$i").put("status", "completed")
+                                        .put("content", JSONArray().put(JSONObject().put("type", "content").put("content", JSONObject().put("type", "text").put("text", answer)))))
+                                }
+                                turnNumber++
                                 send(JSONObject().put("id", id).put("result", JSONObject().put("stopReason", "end_turn")))
                                 continue
                             }
@@ -1491,6 +1506,24 @@ object MultiRuntimeHostTest {
             }
             for (tag in 1..3) for (i in listOf(0, 399)) {
                 check(toolEvents("fl-$tag-$i") == lifecycle("turn-flood-$tag")) { "flood tool: ${toolEvents("fl-$tag-$i")}" }
+            }
+            // An event turn reads the runtime's own tools as it reads the phone's: by what they answer, per target.
+            val down = """{"status":"unavailable"}"""
+            for ((calls, end) in listOf(
+                listOf(listOf("other", "a", down)) to "failed",
+                listOf(listOf("other", "a", down), listOf("other", "b", "{}")) to "failed",
+                listOf(listOf("other", "a", down), listOf("other", "a", "{}")) to "completed",
+                listOf(listOf("other", "a", """{"successful":false,"error":"Please sign in again"}""")) to "needs_user",
+                // What a file says is not how reading it went.
+                listOf(listOf("read", "a", down)) to "completed",
+            )) {
+                val request = JSONObject().put("id", "86").put("eventWake", JSONObject())
+                val receipts = ComposerInput.text("receipts:" + JSONArray(calls.map { JSONArray(it) }))
+                EventTurn.bind(request, "thread-acp", "turn-receipts")
+                check(runtime.runPrompt("thread-acp", sessionId, "turn-receipts", AcpPrompt(receipts, receipts, emptyList()), "readOnly").outcome == TurnOutcome.DONE)
+                val verdict = EventTurn.settle(request, "completed", "")
+                EventTurn.end()
+                check(verdict.state() == end) { "$calls ends ${verdict.state()}, not $end" }
             }
             val lateB = ComposerInput.text("late-b")
             val replyB = runtime.runPrompt("thread-acp", sessionId, "turn-b", AcpPrompt(lateB, lateB, emptyList()), "full")

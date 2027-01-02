@@ -42,7 +42,7 @@ public final class ProactiveNativeSourcesTest {
     }
 
     static JSONObject bind(ProactiveEvents events, String thread, String source, String key) throws Exception {
-        return set(events, new JSONObject().put("threadId", thread).put("source", source).put("matchKey", key));
+        return set(events, new JSONObject().put("threadId", thread).put("source", source).put("matchKey", key).put("authorization", "preauthorized"));
     }
 
     static JSONObject produce(ProactiveEvents events, String source, JSONObject fields) throws Exception {
@@ -147,7 +147,7 @@ public final class ProactiveNativeSourcesTest {
         File job = ProactiveEventsTest.task(root, proposal.getString("taskId"));
         check(!new File(job,"ready").exists(), "no work or spending before confirmation");
         check(ProactiveEventsTest.read(new File(job,"state.json")).getString("message").contains("estimate 1 credit"), "materialized card and notification show estimate");
-        events.control(new JSONObject().put("action","confirm").put("taskId",proposal.getString("taskId")).put("permissionMode","ask"));
+        events.control(new JSONObject().put("action","confirm").put("taskId",proposal.getString("taskId")).put("permissionMode","ask").put("expectedRevision",proposal.getJSONObject("binding").getLong("revision")));
         check(new File(job,"ready").exists() && ProactiveEventsTest.read(new File(job,"request.json")).getString("permissionMode").equals("ask"), "confirmation queues ordinary approval-gated work");
     }
 
@@ -463,7 +463,7 @@ public final class ProactiveNativeSourcesTest {
         check(next.length() == 1 && !next.getJSONObject(0).getString("taskId").equals(task), "The waiting event opens the next proposal");
         String second = next.getJSONObject(0).getString("taskId");
         reopened.control(new JSONObject().put("action", "snooze").put("taskId", second).put("delayMinutes", 60));
-        JSONObject confirmed = reopened.control(new JSONObject().put("action", "confirm").put("taskId", second));
+        JSONObject confirmed = reopened.control(new JSONObject().put("action", "confirm").put("taskId", second).put("expectedRevision", next.getJSONObject(0).getJSONObject("binding").getLong("revision")));
         check(confirmed.getString("state").equals("queued") && new File(ProactiveEventsTest.task(root, second), "ready").isFile(), "A snoozed proposal can be confirmed early");
         rejects("EVENT_WAKE_NOT_FOUND", () -> reopened.control(new JSONObject().put("action", "snooze").put("taskId", "999").put("delayMinutes", 5)));
         // Agents cannot snooze: the tool has no such action.

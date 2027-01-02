@@ -93,6 +93,12 @@ public final class TaskDetailsTest {
                     || !"Choose a shop".equals(detail.getString("message")))
                 throw new AssertionError("Task detail must project the saved public fields");
 
+            Files.writeString(state, new JSONObject(receipt.toString()).put("messageCode", "EVENT_NEEDS_SIGN_IN").put("messageDetail", "Example Food").toString());
+            detail = TaskDetails.read(root.toFile(), id);
+            if (!"EVENT_NEEDS_SIGN_IN".equals(detail.getString("messageCode")) || !"Example Food".equals(detail.getString("messageDetail")))
+                throw new AssertionError("Task detail must carry what its message is localized by");
+            Files.writeString(state, receipt.toString());
+
             Files.writeString(request, original.put("displayPrompt", "Prepare a ride to dinner").toString());
             if (!"Prepare a ride to dinner".equals(TaskDetails.read(root.toFile(), id).getString("prompt")))
                 throw new AssertionError("Managed task detail exposed the internal execution prompt");
