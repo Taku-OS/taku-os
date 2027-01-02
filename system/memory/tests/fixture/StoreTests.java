@@ -276,7 +276,7 @@ public final class StoreTests extends Instrumentation {
   bulkRevoke(s, false);
   s.getWritableDatabase().execSQL("UPDATE explicit_memory SET created=0");
   s.configure(new JSONObject().put("retentionDays",1));
-  check(s.explicitPage(20).length()==0,"retention applies to confirmed entries");
+  check(s.explicitPage(20).length()>0,"the recording limit never removes what the user saved");
   Bundle response=getTargetContext().getContentResolver().call(Uri.parse("content://org.agentos.memory.open-access"),
           "explicitSave",local.toString(),null);
   check(!new JSONObject(response.getString("result")).getBoolean("ok"),"ordinary fixture UID cannot write explicit entries");
@@ -468,12 +468,8 @@ public final class StoreTests extends Instrumentation {
   store.prefs.edit().putInt("retentionDays",1).apply();
   var db=store.getWritableDatabase();
   db.execSQL("UPDATE explicit_memory SET created=? WHERE id=?",new Object[]{System.currentTimeMillis()-86460000L,planId});
-  check(!ScheduleMemory.hasActive(store) && ScheduleMemory.active(store,store.now()).isEmpty(),
-        "past retention immediately excludes plans even before the maintenance job");
-  check(!flow.input(queued,model).has("input") && !InvitationConflicts.resolve(flow.read(store.now()),conflict).has("conflict"),
-        "retention invalidates pending and already resolved comparisons");
-  flow.accepted(flow.posted("after",source,at),a,"After expiry");
-  check(jobs.size()==6,"expired plans cannot trigger inference");
+  check(ScheduleMemory.hasActive(store) && !ScheduleMemory.active(store,store.now()).isEmpty(),
+        "the recording limit never retires a plan the user confirmed");
   store.prefs.edit().remove("retentionDays").apply();
   db.execSQL("UPDATE explicit_memory SET created=? WHERE id=?",new Object[]{store.now(),planId});
 
@@ -540,7 +536,7 @@ public final class StoreTests extends Instrumentation {
   var across=ScheduleMemory.Slot.parse(new JSONObject(when.toString()).put("start",day+"23:30").put("end","2032-08-14T01:00"));
   var utc=ScheduleMemory.Slot.parse(new JSONObject(when.toString()).put("zone","UTC").put("start",day+"16:00").put("end",day+"16:30"));
   check(InvitationConflicts.overlap(new InvitationConflicts.Invitation(InvitationConflicts.Origin.NOTIFICATION,"t",1,now,Long.MAX_VALUE,"invite_self",utc),
-        new ScheduleMemory.Plan("p",1,across,Long.MAX_VALUE),now)!=null,"cross midnight and zone");
+        new ScheduleMemory.Plan("p",1,across),now)!=null,"cross midnight and zone");
   for(String ambiguous:List.of("2026-03-08T02:15","2026-11-01T01:30"))
     fails(()->ScheduleMemory.Slot.parse(new JSONObject(when.toString()).put("zone","America/Los_Angeles")
           .put("start",ambiguous).put("end",ambiguous.substring(0,11)+"04:00")),"DST gap/fold");
@@ -757,7 +753,7 @@ public final class StoreTests extends Instrumentation {
  }
 
  void testsRejectOtherReads(MemoryStore s, JSONObject get) throws Exception {
-  fails(()->s.query("get",get,true,true),"general API stays closed");
+  fails(()->s.query("get",get,true),"general API stays closed");
   for(String name:List.of("board","profile","browse","agenda","graph","nudges"))
    fails(()->s.agentQuery(name,new JSONObject()),"scope did not open "+name);
  }
@@ -907,8 +903,8 @@ public final class StoreTests extends Instrumentation {
   check(plan.getBoolean("stored")&&planItem.getBoolean("cut")&&planItem.getString("body").length()==800-ChatTurn.TITLE.length()-1,"a long message is cut at 800 characters and marked cut");
   check(!s.search("Sugar Factory milkshakes",10).toString().contains("Icon Park"),"Taku's reply is left out of ordinary searches");
   check(s.search("Sugar Factory milkshakes you recommended",10).toString().contains("Icon Park"),"a question about what Taku said reads its replies");
-  check(s.query("search",new JSONObject().put("query","Sugar Factory milkshakes").put("takuReplies",true),false,true).getJSONArray("items").toString().contains("Icon Park"),"callers can ask for Taku's replies");
-  check(!s.query("search",new JSONObject().put("query","Sugar Factory milkshakes you recommended").put("takuReplies",false),false,true).getJSONArray("items").toString().contains("Icon Park"),"or leave them out");
+  check(s.query("search",new JSONObject().put("query","Sugar Factory milkshakes").put("takuReplies",true),false).getJSONArray("items").toString().contains("Icon Park"),"callers can ask for Taku's replies");
+  check(!s.query("search",new JSONObject().put("query","Sugar Factory milkshakes you recommended").put("takuReplies",false),false).getJSONArray("items").toString().contains("Icon Park"),"or leave them out");
   boolean organizedSaid=false,organizedReply=false;for(JSONObject e:Organizer.pending(s,"chatTestCursor",Long.MAX_VALUE)){organizedSaid|=e.getString("id").equals(said.getString("id"));organizedReply|=e.getString("id").equals(reply.getString("id"));}
   check(organizedSaid&&!organizedReply,"the organizer reads what the user said, never Taku's replies");
   String shown="";for(JSONObject e:Organizer.pending(s,"chatTestCursor",Long.MAX_VALUE))if(e.getString("id").equals(said.getString("id")))shown=e.getString("show");
@@ -924,10 +920,10 @@ public final class StoreTests extends Instrumentation {
   check(!turn.apply(new String[]{"u3","user","The wifi password is hunter2hunter2"}).getBoolean("stored"),"passwords are not kept");
   check(turn.apply(new String[]{"u3","assistant","Saved: hunter2hunter2 for the home network"}).getString("reason").equals("withMessage"),"nor the reply to a message dropped for a secret, which may repeat it");
   String today=java.time.LocalDate.now().toString();
-  check(s.query("search",new JSONObject().put("query","bike tune-up chain").put("from","2000-01-01").put("to","2000-01-02"),false,true).getJSONArray("items").length()==0
-   &&s.query("search",new JSONObject().put("query","bike tune-up chain").put("from",today).put("to",today),false,true).getJSONArray("items").toString().contains("$25"),"from and to bound when records were seen");
-  fails(()->s.query("search",new JSONObject().put("query","bike").put("from","2026/11/27"),false,true),"dates must be YYYY-MM-DD");
-  fails(()->s.query("search",new JSONObject().put("query","bike").put("from","2026-11-28").put("to","2026-11-27"),false,true),"from must not be after to");
+  check(s.query("search",new JSONObject().put("query","bike tune-up chain").put("from","2000-01-01").put("to","2000-01-02"),false).getJSONArray("items").length()==0
+   &&s.query("search",new JSONObject().put("query","bike tune-up chain").put("from",today).put("to",today),false).getJSONArray("items").toString().contains("$25"),"from and to bound when records were seen");
+  fails(()->s.query("search",new JSONObject().put("query","bike").put("from","2026/11/27"),false),"dates must be YYYY-MM-DD");
+  fails(()->s.query("search",new JSONObject().put("query","bike").put("from","2026-11-28").put("to","2026-11-27"),false),"from must not be after to");
   s.forget(said.getString("id"));s.forget(reply.getString("id"));s.forget(plan.getString("id"));s.forget(steered.getString("id"));s.configure(new JSONObject().put("takuChats",false));
  }
  /** AI may design the bodies of these cards. */
@@ -1051,7 +1047,7 @@ public final class StoreTests extends Instrumentation {
   String linked, other;
   synchronized(store){
    linked = store.explicit.excerpt("linked-room", "I prefer a quiet hotel room", true,
-           new ExplicitMemory.Note(note,1),true).getString("id");
+           new ExplicitMemory.Note(note,1,"knowledge",0),"Hotel",ExplicitMemory.Details.NONE,true).getString("id");
    other = store.explicit.manual("separate-room", "I prefer a hotel near transit", true).getString("id");
   }
   JSONObject request = new JSONObject().put("id", linked);
@@ -1089,7 +1085,10 @@ public final class StoreTests extends Instrumentation {
           "verified citations recover without losing the original grant");
   check(store.agentQuery("get",request).getString("noteId").equals(note),"same-generation recovery");
   NotebookStore.change(Map.of(note, 2));
-  fails(()->store.agentQuery("get",request),"changed source permanently retires old excerpt");
+  JSONObject kept=store.agentQuery("get",request);
+  check(kept.getInt("noteRevision")==1 && kept.getBoolean("sourceModified"),"an edited source keeps the excerpt as it was taken and says so");
+  NotebookStore.change(Map.of());
+  fails(()->store.agentQuery("get",request),"a deleted source stops its excerpt being used");
  }
 
  @Override public void onStart(){Bundle out=new Bundle();try{
@@ -1190,7 +1189,7 @@ public final class StoreTests extends Instrumentation {
   JSONObject page=s.browse("Synthetic","","",20,0),next=s.browse("Synthetic","","",20,20),last=s.browse("Synthetic","","",20,40);
   check(page.getInt("total")==51&&page.getJSONArray("items").length()==20&&next.getJSONArray("items").length()==20&&last.getJSONArray("items").length()==11,"library reaches records beyond first twenty");
   Set<String> ids=new HashSet<>();for(JSONObject part:new JSONObject[]{page,next,last}){JSONArray a=part.getJSONArray("items");for(int i=0;i<a.length();i++)check(ids.add(a.getJSONObject(i).getString("id")),"stable pagination has no duplicate");}
-  check(s.query("search", new JSONObject().put("limit", 1000), true, false).getJSONArray("items").length()==50,
+  check(s.query("search", new JSONObject().put("limit", 1000), true).getJSONArray("items").length()==50,
         "Agent search caps a larger request at fifty records");
   long[] times=new long[10];s.search("Hangzhou",5,times);check(times[7]>0&&times[0]>0&&times[7]>=times[0],"a search can report its stage times");
   s.lastPrune=System.currentTimeMillis();current=s.configure(new JSONObject()).getLong("generation");check(s.lastPrune==0,"changing settings makes the next search prune first");
@@ -1210,13 +1209,13 @@ public final class StoreTests extends Instrumentation {
   long queryGeneration=s.configure(new JSONObject().put("enabled",true).put("queryEnabled",false).put("sources",new JSONArray().put(source))).getLong("generation");
   JSONObject queryRecord=s.ingest(source,"query-policy","Original synthetic title","Old synthetic evidence must not leak from an edit receipt.",queryGeneration);
   String queryId=queryRecord.getString("id");
-  for(String method:MemoryStore.QUERY_METHODS)fails(()->s.query(method,new JSONObject().put("id",queryId),true,true),method+" rejects when query is disabled");
-  check(s.query("get",new JSONObject().put("id",queryId),false,true).getString("text").contains("Old synthetic"),"local Memory UI can still read while Agent queries are off");
+  for(String method:MemoryStore.QUERY_METHODS)fails(()->s.query(method,new JSONObject().put("id",queryId),true),method+" rejects when query is disabled");
+  check(s.query("get",new JSONObject().put("id",queryId),false).getString("text").contains("Old synthetic"),"local Memory UI can still read while Agent queries are off");
   JSONObject updateReceipt=s.updateFromOpenAccess(new JSONObject().put("id",queryId).put("revision",1).put("title","Edited synthetic title").put("body","Caller supplied replacement"));
   check(updateReceipt.length()==2&&updateReceipt.getString("id").equals(queryId)&&updateReceipt.getInt("revision")==2,"closed-query edit returns only identity and revision");
   check(s.read(queryId,true).getJSONArray("history").toString().contains("Old synthetic"),"editing preserves history internally without returning it");
   s.configure(new JSONObject().put("queryEnabled",true));
-  check(s.query("get",new JSONObject().put("id",queryId).put("history",true),true,true).getJSONArray("history").toString().contains("Old synthetic"),"explicit enable permits history retrieval");
+  check(s.query("get",new JSONObject().put("id",queryId).put("history",true),true).getJSONArray("history").toString().contains("Old synthetic"),"explicit enable permits history retrieval");
   out.putString("result",new JSONObject().put("passed",true).put("checks",checks).toString());finish(-1,out);
  }catch(Throwable t){android.util.Log.e("TakuMemoryTest","failure",t);StringBuilder st=new StringBuilder(t.toString());StackTraceElement[] e=t.getStackTrace();for(int i=0;i<Math.min(12,e.length);i++)st.append(" @ ").append(e[i].getClassName().replace("org.agentos.memory.","")).append(".").append(e[i].getMethodName()).append(":").append(e[i].getLineNumber());out.putString("failure",st.toString());finish(0,out);}}
 }

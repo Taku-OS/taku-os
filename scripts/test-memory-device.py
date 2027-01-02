@@ -62,7 +62,7 @@ elif args.phase=='capture':
  edited=provider('update',{'id':record['id'],'revision':record['revision'],'title':'聚餐安排（已纠正）','body':record['body'].replace('18:00','19:00')})
  assert edited['revision']==2 and edited['history'][0]['body'].find('18:00')>=0
  assert len(search('19:00'))==1 and not search('18:00')
- sh('am','start','-n','org.agentos.memory/.MemoryActivity');time.sleep(1);screenshot('memory-list');
+ sh('am','start','-n','org.agentos.memory/.MemoryActivity','--es','page','memory');time.sleep(1);screenshot('memory-list');
  count=len(search());configure(enabled=False);fixture('PAUSED_PAGE 这是一段不应在暂停时被自动记录的合成页面文字。');time.sleep(3);assert len(search())==count,'Pause ignored'
  configure(enabled=True,sources=[]);fixture('EXCLUDED_PAGE 这是一段不应在排除来源后记录的合成页面文字。');time.sleep(3);assert len(search())==count,'Source exclusion ignored'
  configure(sources=['org.agentos.memorytests']);fixture('PASSWORD_PAGE 密码页面的可见说明文字也不应保存。','password');time.sleep(3);assert len(search())==count,'Password screen was recorded'
@@ -119,7 +119,7 @@ elif args.phase=='ui':
   nodes=[n for n in ui().iter('node') if label in [n.get('text'),n.get('content-desc')]];assert nodes,label
   nodes.sort(key=lambda n:n.get('clickable')!='true')
   v=list(map(int,re.findall(r'\d+',nodes[0].get('bounds'))));sh('input','tap',str((v[0]+v[2])//2),str((v[1]+v[3])//2))
- sh('am','start','-n','org.agentos.memory/.MemoryActivity')
+ sh('am','start','-n','org.agentos.memory/.MemoryActivity','--es','page','memory')
  tap('记忆');assert '合成会议纪要' in words();screenshot('memory-list-final')
  tap('建议');wait_for(lambda:'Completed' in words(),20);screenshot('suggestions-final')
  tap('查看 Agent 结果');text=words();assert 'Completed' in text and any(w in text for w in stage['expected']);screenshot('agent-result-final');tap('完成')

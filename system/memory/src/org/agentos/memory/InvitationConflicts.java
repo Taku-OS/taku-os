@@ -68,7 +68,7 @@ final class InvitationConflicts {
     }
 
     record Conflict(Invitation invite,ScheduleMemory.Plan plan,long from,long to) {
-        long expiresAt(){return Math.min(to,Math.min(invite.validUntil,plan.retainedUntil()));}
+        long expiresAt(){return Math.min(to,invite.validUntil);}
         JSONObject json() throws Exception {
             var result=new JSONObject().put("kind","schedule_conflict").put("origin",invite.origin.name())
                     .put("invitationId",invite.id).put("invitationRevision",invite.revision)
@@ -79,7 +79,7 @@ final class InvitationConflicts {
         }
     }
     static Conflict overlap(Invitation invite,ScheduleMemory.Plan plan,long now) {
-        if(!invite.timed() || invite.expiresAt()<=now || plan.retainedUntil()<=now)return null;
+        if(!invite.timed() || invite.expiresAt()<=now)return null;
         if(invite.startOnly!=null){
             long at=invite.startOnly.toInstant().toEpochMilli();
             return plan.slot().start()<=at && at<plan.slot().end()?new Conflict(invite,plan,at,at):null;
@@ -539,6 +539,13 @@ final class InvitationConflicts {
             if(elapsed.getAsLong()<first.deadline)break;
             timeout(first);
         }
+    }
+
+    /** The notification may not be passed on at all any more, so it does not become an ordinary reminder either. */
+    synchronized void cancelled(Ticket ticket){
+        if(reservations.get(ticket.key)!=ticket)return;
+        retire(ticket.key,ticket.observedAt);
+        store.decisions.signal();
     }
 
     synchronized void rejected(Ticket ticket){

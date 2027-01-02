@@ -36,10 +36,16 @@ final class ProactiveEventBus {
         void save(JSONObject state) throws Exception;
     }
 
-    /** Who is asking. Agents act only inside their own conversation; the user surface sees every conversation. */
-    record Caller(boolean isUser, String threadId) {
-        static Caller user() { return new Caller(true, null); }
-        static Caller agent(String threadId) { requireThread(threadId); return new Caller(false, threadId); }
+    /**
+     * Who is asking. Agents act only inside their own conversation and can never consent for the user; the
+     * user surface sees every conversation. {@code consents}: the user said yes to exactly this write, on
+     * the unlocked device. {@link #user()} is code of this process that runs because the user switched
+     * something on; a request from outside brings its proof ({@link ProactiveEvents#request}).
+     */
+    record Caller(boolean isUser, String threadId, boolean consents) {
+        static Caller user() { return user(true); }
+        static Caller user(boolean consents) { return new Caller(true, null, consents); }
+        static Caller agent(String threadId) { requireThread(threadId); return new Caller(false, threadId, false); }
     }
 
     static final int VERSION = 1;
@@ -54,8 +60,8 @@ final class ProactiveEventBus {
     static final long MIN_WAIT_MS = 60_000, MAX_WAIT_MS = 24 * 3_600_000L;
     static final long PROPOSAL_TTL_MS = 24 * 3_600_000L, CRON_CATCH_UP_MS = 30 * 60_000L;
     static final long MIN_SNOOZE_MS = 60_000, MAX_SNOOZE_MS = 24 * 3_600_000L;
-    /** Wake states of a proposal that still waits for the user (asking now, or snoozed until later). */
-    static final Set<String> OPEN_PROPOSAL = Set.of("proposed", "snoozed");
+    /** How long the chat keeps showing a task that stopped because it needs the user. */
+    static final long BLOCKED_TTL_MS = 24 * 3_600_000L;
     static final long RETAIN_MS = 7 * 24 * 3_600_000L, PRUNE_EVERY_MS = 60_000;
     static final int MAX_EVENTS_PER_WAKE = 50, MAX_BUFFERED_PER_THREAD = 200;
     static final int MAX_BINDINGS_PER_THREAD = 32, MAX_BINDINGS = 256, MAX_EVENTS = 1000, MAX_DEDUPE = 4096;
@@ -101,6 +107,8 @@ final class ProactiveEventBus {
         for (String key : new String[]{"bindings", "dedupe", "emits", "agentWakes"}) loaded.getJSONObject(key);
         for (String key : new String[]{"events", "deliveries", "wakes"}) loaded.getJSONArray(key);
         loaded.getLong("nextSeq");
+        JSONArray wakes = loaded.getJSONArray("wakes");
+        for (int i = 0; i < wakes.length(); i++) WakeState.restore(wakes.getJSONObject(i));
         return loaded;
     }
 
@@ -294,9 +302,14 @@ final class ProactiveEventBus {
     }
 
     /**
-     * Create or update a binding. The user surface may preauthorize automatic wakes and choose `ask`
-     * permission; an agent's persistent bindings always become proposals that the user confirms per wake,
-     * and an agent may modify only bindings it created.
+     * Create or update a binding. Every new binding asks first unless the user surface states
+     * `preauthorized`; an agent's persistent bindings always ask, and an agent may modify only bindings it
+     * created. A user edit that states `authorization` for an existing binding names the revision it saw.
+     *
+     * <p>A grant covers the binding as the user saw it. Any change to what it does or when, and switching
+     * it off, withdraws the grant and the jobs made under it ({@link #withdraw}); only a user edit that
+     * states its `authorization` again grants the changed binding. Quiet hours only delay a wake and
+     * change neither. An edit that lets the binding do more than before needs {@link #consented}.
      */
     synchronized JSONObject setBinding(Caller caller, JSONObject spec) throws Exception {
         return change(next -> {
@@ -325,14 +338,12 @@ final class ProactiveEventBus {
                 id = "bnd_" + seq(next);
             }
             String key = cronBinding ? id : matchKey(spec.optString("matchKey", before == null ? null : before.getString("matchKey")), true);
-            String authorization = before == null ? "proposal" : before.getString("authorization");
-            String permission = before == null ? "readOnly" : before.getString("permissionMode");
-            if (caller.isUser()) {
-                authorization = spec.optString("authorization", before == null ? "preauthorized" : authorization);
-                permission = spec.optString("permissionMode", permission);
-            } else if (spec.has("authorization") && !"proposal".equals(spec.optString("authorization")) || spec.has("permissionMode") && !"readOnly".equals(spec.optString("permissionMode"))) {
+            boolean stated = caller.isUser() && spec.has("authorization");
+            if (stated && before != null && !spec.has("expectedRevision")) throw new IllegalArgumentException("EVENT_REVISION_REQUIRED");
+            String authorization = stated ? spec.optString("authorization") : before == null ? "proposal" : before.getString("authorization");
+            String permission = spec.optString("permissionMode", before == null ? "readOnly" : before.getString("permissionMode"));
+            if (!caller.isUser() && (spec.has("authorization") && !"proposal".equals(spec.optString("authorization")) || spec.has("permissionMode") && !"readOnly".equals(spec.optString("permissionMode"))))
                 throw new SecurityException("EVENT_AUTHORIZATION_USER_ONLY");
-            }
             if (!Set.of("preauthorized", "proposal").contains(authorization)) throw new IllegalArgumentException("EVENT_AUTHORIZATION_INVALID");
             if (!PERMISSION_MODES.contains(permission)) throw new IllegalArgumentException("EVENT_PERMISSION_MODE_INVALID");
             if (ProactiveEventSources.LIVE_TRYON.equals(source)) {
@@ -374,12 +385,347 @@ final class ProactiveEventBus {
                 binding.put("cron", new JSONObject().put("expr", schedule.expression).put("timeZone", schedule.zone.getId())
                         .put("nextFireAt", nextFire).put("lastFiredAt", before == null || !before.has("cron") ? 0 : before.getJSONObject("cron").optLong("lastFiredAt")));
             }
+            JSONObject requested = EventExecutionScope.parse(spec.has("requestedScope") ? spec.opt("requestedScope") : base.opt("requestedScope"));
+            // Only a schedule's owner knows in advance what a wake will do; other events carry outside content.
+            if (!cronBinding && !EventExecutionScope.isEmpty(requested)) throw new IllegalArgumentException("EVENT_EXECUTION_SCOPE_INVALID");
+            binding.put("requestedScope", requested);
+            boolean enabled = binding.getBoolean("enabled");
+            boolean same = before != null && enabled && before.getBoolean("enabled") && terms(before).equals(terms(binding));
+            boolean yes = stated && authorization.equals("preauthorized");
+            boolean granted = enabled && authorization.equals("preauthorized") && (yes || same);
+            binding.put("authorization", granted ? "preauthorized" : "proposal").put("authRevision", before == null ? binding.getLong("revision") : authRevision(before));
+            if (granted) binding.put("executionScope", requested).put("grantRevision", yes ? binding.getLong("revision") : base.optLong("grantRevision"));
+            if (yes || !reach(before).covers(EventReach.of(binding))) consented(caller, before, spec.optLong("expectedRevision"), spec.optLong("expectedDecision"));
+            // An agent's schedule asks the user as soon as it exists, and again whenever it is no longer the one they answered.
+            if (enabled && (caller.isUser() ? same && !stated && base.optBoolean("grantPending") : cronBinding && (!same || base.optBoolean("grantPending"))))
+                binding.put("grantPending", true);
+            List<JSONObject> asked = same && yes ? asked(next, before) : List.of();
+            // An edit that says nothing about what is allowed, such as quiet hours, leaves a run what it was given.
+            boolean says = stated || caller.isUser() && spec.has("permissionMode");
+            boolean narrowed = before != null && (!allowance(binding).covers(allowance(before)) || says && runExceeds(next, before, allowance(binding)));
+            boolean ends = before != null && (!same || inForce(next, before) && (narrowed || !granted && (stated || before.getString("authorization").equals("preauthorized"))));
             next.getJSONObject("bindings").put(id, binding);
-            if (!binding.getBoolean("enabled")) {
+            if (!enabled) {
                 String disabled = id;
                 settle(next, d -> d.getString("bindingId").equals(disabled) && d.getString("state").equals("pending"), "dropped", "binding_disabled");
             }
+            if (ends) binding.put("authRevision", binding.getLong("revision"));
+            for (JSONObject wake : asked) decide(next, wake, binding, "confirmed", permission, now);
+            // An edit that states the grant again keeps the schedule going, so a run in progress only loses its old reach.
+            if (ends) withdraw(next, binding, caller.isUser() && (!granted || narrowed), now);
             return new JSONObject(binding.toString());
+        });
+    }
+
+    // ---------------------------------------------------------------- grants
+
+    /** What the user agreed to: everything that decides what a binding does and when, without bookkeeping or how far the agreement goes. */
+    private static String terms(JSONObject binding) throws Exception {
+        JSONObject terms = new JSONObject(binding.toString());
+        for (String key : new String[]{"enabled", "updatedAt", "revision", "authRevision", "doNotDisturb", "authorization", "permissionMode", "executionScope", "grantRevision", "grantPending", "decision"})
+            terms.remove(key);
+        terms.put("requestedScope", EventExecutionScope.parse(terms.opt("requestedScope")));
+        if (terms.has("cron")) {
+            JSONObject cron = terms.getJSONObject("cron");
+            terms.put("cron", new JSONObject().put("expr", cron.getString("expr")).put("timeZone", cron.getString("timeZone")));
+        }
+        return ProactiveEventContext.canonical(terms);
+    }
+
+    /**
+     * The authorization version of a binding, or of the copy a wake keeps of it: the revision at which the
+     * binding last changed what it does or lost a grant. A wake belongs to the version it was made under
+     * for good. Bindings stored before versions existed count from their revision.
+     */
+    private static long authRevision(JSONObject binding) throws Exception { return binding.optLong("authRevision", binding.getLong("revision")); }
+
+    private static EventReach reach(JSONObject binding) throws Exception { return binding == null ? EventReach.NONE : EventReach.of(binding); }
+
+    /** What a yes to this binding would allow, whether or not it was given. */
+    private static EventReach allowance(JSONObject binding) throws Exception {
+        return EventReach.granted(binding.getString("permissionMode"), binding.opt("requestedScope"));
+    }
+
+    /** Whether the user's word holds for this binding now: for every run, or for a single one that has not ended. */
+    private static boolean inForce(JSONObject next, JSONObject binding) throws Exception {
+        return binding.getString("authorization").equals("preauthorized") || !allowedRuns(next, binding).isEmpty();
+    }
+
+    /** The runs of this version of the binding that the user's word lets work. */
+    private static List<JSONObject> allowedRuns(JSONObject next, JSONObject binding) throws Exception {
+        List<JSONObject> result = new ArrayList<>();
+        JSONArray wakes = next.getJSONArray("wakes");
+        for (int i = 0; i < wakes.length(); i++) {
+            JSONObject wake = wakes.getJSONObject(i);
+            if (wake.getString("bindingId").equals(binding.getString("id")) && WakeState.ALLOWED.contains(wake.getString("state"))
+                    && authRevision(wake.getJSONObject("binding")) == authRevision(binding)) result.add(wake);
+        }
+        return result;
+    }
+
+    /** Whether a run holds anything {@code now} leaves out: a single run can have been allowed in another mode than its binding has. */
+    private static boolean runExceeds(JSONObject next, JSONObject binding, EventReach now) throws Exception {
+        for (JSONObject wake : allowedRuns(next, binding)) if (!now.covers(EventReach.of(wake))) return true;
+        return false;
+    }
+
+    /**
+     * The one gate of every write that allows more than before. The user said yes to one revision of the
+     * binding and to the question that was open then: a later change, or an answer given meanwhile, makes
+     * that yes stale. [before] is null for a new binding, which nobody can have seen another version of.
+     */
+    private static void consented(Caller caller, JSONObject before, long expectedRevision, long expectedDecision) throws Exception {
+        if (before != null) {
+            if (expectedRevision < 1) throw new IllegalArgumentException("EVENT_REVISION_REQUIRED");
+            if (expectedRevision != before.getLong("revision") || expectedDecision != before.optLong("decision")) throw new IllegalStateException("EVENT_BINDING_STALE_REVISION");
+        }
+        if (!caller.consents()) throw new java.io.IOException("UI_CONFIRMATION_REQUIRED");
+    }
+
+    /** Jobs already made under this version keep standing on it: a grant widens nothing they were given. */
+    private static void grant(JSONObject binding, String permission, long now) throws Exception {
+        long version = authRevision(binding), revision = binding.getLong("revision") + 1;
+        binding.put("authorization", "preauthorized").put("permissionMode", permission)
+                .put("executionScope", EventExecutionScope.parse(binding.opt("requestedScope")))
+                .put("authRevision", version).put("grantRevision", revision).put("revision", revision).put("updatedAt", now);
+        for (String key : new String[]{"grantPending", "decision"}) binding.remove(key);
+    }
+
+    private static void ungrant(JSONObject binding, String permission, long now) throws Exception {
+        long version = authRevision(binding);
+        binding.put("revision", binding.getLong("revision") + 1).put("updatedAt", now)
+                .put("authorization", "proposal").put("permissionMode", permission).put("authRevision", version);
+        for (String key : new String[]{"executionScope", "grantRevision", "grantPending", "decision"}) binding.remove(key);
+    }
+
+    /** The question the binding asked was answered without changing the binding itself: an answer still on its way to it comes too late. */
+    private static void answered(JSONObject binding) throws Exception {
+        binding.put("decision", binding.optLong("decision") + 1).remove("grantPending");
+    }
+
+    /** The runs of this binding the user has not decided on. */
+    private static List<JSONObject> asked(JSONObject next, JSONObject binding) throws Exception {
+        List<JSONObject> result = new ArrayList<>();
+        JSONArray wakes = next.getJSONArray("wakes");
+        for (int i = 0; i < wakes.length(); i++) {
+            JSONObject wake = wakes.getJSONObject(i);
+            if (wake.getString("bindingId").equals(binding.getString("id")) && WakeState.undecided(wake) && standing(next, wake) != null) result.add(wake);
+        }
+        return result;
+    }
+
+    /** The user's answer to one run, with its events. A yes puts it on the binding as it is now, with what that allows. */
+    private void decide(JSONObject next, JSONObject wake, JSONObject binding, String answer, String permission, long now) throws Exception {
+        boolean yes = answer.equals("confirmed");
+        WakeState.move(wake, answer, now);
+        if (yes) wake.put("binding", new JSONObject(binding.toString())).put("permissionMode", permission)
+                .put("executionScope", EventExecutionScope.parse(binding.opt("requestedScope")));
+        String task = wake.getString("taskId");
+        settle(next, d -> d.getString("taskId").equals(task) && Set.of("proposing", "proposed").contains(d.getString("state")), yes ? "woken" : "declined", null);
+    }
+
+    /**
+     * The one way anything the user allowed ends. The caller started a new version of the binding, switched
+     * it off or deleted it; every job and schedule time that no longer stands on it is withdrawn for good.
+     * A run in progress has lost its reach either way. [stopRunning], for a user who allows less than
+     * before, also stops it; otherwise it finishes read-only, as when an agent changes its own schedule
+     * from inside the run. {@code closePending} hands the job files to {@link ProactiveEvents} and
+     * survives a restart.
+     */
+    private void withdraw(JSONObject next, JSONObject binding, boolean stopRunning, long now) throws Exception {
+        String id = binding.getString("id");
+        boolean kept = next.getJSONObject("bindings").has(id) && binding.getBoolean("enabled"), replay = kept && !binding.has("cron");
+        if (kept && binding.has("cron"))
+            settle(next, d -> d.getString("bindingId").equals(id) && d.getString("state").equals("pending"), "dropped", "binding_changed");
+        JSONArray wakes = next.getJSONArray("wakes");
+        for (int i = 0; i < wakes.length(); i++) {
+            JSONObject wake = wakes.getJSONObject(i);
+            if (!wake.getString("bindingId").equals(id) || !WakeState.unfinished(wake) || standing(next, wake) != null) continue;
+            switch (wake.getString("state")) {
+                case "running" -> { if (stopRunning) WakeState.move(wake, "stopping", now); }
+                case "stopping", "concluded" -> { }
+                default -> {
+                    WakeState.move(wake, "revoked", now);
+                    // An event is not lost with the job that carried it; a missed schedule time is not replayed.
+                    JSONArray deliveries = next.getJSONArray("deliveries");
+                    for (int j = 0; j < deliveries.length(); j++) {
+                        JSONObject d = deliveries.getJSONObject(j);
+                        if (!d.getString("taskId").equals(wake.getString("taskId"))) continue;
+                        if (replay) d.put("state", "silent_buffer".equals(binding.getString("cadence")) ? "buffered" : "pending").put("taskId", "").put("settledAt", 0);
+                        else d.put("state", "dropped").put("reason", "binding_changed").put("settledAt", now);
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * The binding a wake still stands on, or null once it was switched off, deleted or started a new
+     * version since. A one-shot wait closes with its wake, so its own snapshot is all there is.
+     */
+    private static JSONObject standing(JSONObject from, JSONObject wake) throws Exception {
+        JSONObject snapshot = wake.getJSONObject("binding");
+        if (snapshot.optBoolean("once")) return snapshot;
+        JSONObject binding = from.getJSONObject("bindings").optJSONObject(wake.getString("bindingId"));
+        return binding != null && binding.optBoolean("enabled") && authRevision(binding) == authRevision(snapshot) ? binding : null;
+    }
+
+    /** A wake for the user, with its binding as it is now: an answer names the revision shown here. */
+    private static JSONObject shown(JSONObject from, JSONObject wake) throws Exception {
+        JSONObject binding = standing(from, wake);
+        return binding == null ? new JSONObject(wake.toString()) : new JSONObject(wake.toString()).put("binding", new JSONObject(binding.toString()));
+    }
+
+    /** Wakes whose end still has to be written into their job files. */
+    synchronized List<JSONObject> unclosed() throws Exception {
+        List<JSONObject> result = new ArrayList<>();
+        JSONArray wakes = state.getJSONArray("wakes");
+        for (int i = 0; i < wakes.length(); i++)
+            if (wakes.getJSONObject(i).optBoolean("closePending")) result.add(new JSONObject(wakes.getJSONObject(i).toString()));
+        return result;
+    }
+
+    synchronized void closed(String taskId) throws Exception {
+        change(next -> wakeIn(next, taskId).put("closedAt", clock.getAsLong()).remove("closePending"));
+    }
+
+    /**
+     * The task queue is about to run this job for [threadId]: checked against the committed bindings, also
+     * after a restart, and true at most once in the life of a wake. Returns the wake, or null when nothing
+     * may run.
+     */
+    synchronized JSONObject admit(String taskId, String threadId) throws Exception {
+        JSONObject held = find(state, taskId);
+        if (held == null || !held.getString("threadId").equals(threadId) || !WakeState.WAITING.contains(held.getString("state")) || standing(state, held) == null) return null;
+        return change(next -> new JSONObject(WakeState.move(wakeIn(next, taskId), "running", clock.getAsLong()).toString()));
+    }
+
+    /** How far the user's word reaches for the running job: nothing before it was admitted, once its grant went, or after it ended. */
+    synchronized EventReach turnReach(String taskId, String threadId) throws Exception {
+        JSONObject wake = find(state, taskId);
+        return wake != null && wake.getString("state").equals("running") && wake.getString("threadId").equals(threadId) && standing(state, wake) != null
+                ? EventReach.of(wake) : EventReach.NONE;
+    }
+
+    /**
+     * A job reached its end, whether or not it ever started. The first conclusion is stored for good, in
+     * the same lock as every withdrawal: one withdrawn before is cancelled whatever it reached, one
+     * withdrawn after has already ended. Returns what its task record must state. {@code endRevision} is
+     * the binding the run ended under, so a later grant answers what it stopped on.
+     */
+    synchronized EventOutcome.Verdict conclude(String taskId, EventOutcome.Verdict reached) throws Exception {
+        JSONObject held = find(state, taskId);
+        if (held == null) return reached;
+        JSONObject stored = held.optJSONObject("end");
+        if (stored != null) return new EventOutcome.Verdict(stored.getString("state"), stored.getString("message"));
+        String at = held.getString("state");
+        if (at.equals("finished")) return new EventOutcome.Verdict(held.getString("outcome"), reached.message());
+        if (at.equals("stopping") || !WakeState.EXECUTING.contains(at)) {
+            // A failure of the runtime itself, such as a stop it could not confirm, stays said; what the tools reached is not how this ended.
+            boolean runtime = reached.state().equals("failed") && EventOutcome.Obstacle.fromMessage(reached.message()) == null;
+            reached = new EventOutcome.Verdict("cancelled", runtime || reached.state().equals("cancelled") ? reached.message() : ProactiveEventJobs.STOPPED);
+            if (!WakeState.unfinished(held)) return reached;
+        }
+        EventOutcome.Verdict end = reached;
+        return change(next -> {
+            JSONObject wake = wakeIn(next, taskId), binding = standing(next, wake);
+            if (!at.equals("concluded")) WakeState.move(wake, WakeState.EXECUTING.contains(at) ? "concluded" : "revoked", clock.getAsLong());
+            if (binding != null) wake.put("endRevision", binding.getLong("revision"));
+            wake.put("end", new JSONObject().put("state", line(end.state(), 40)).put("message", end.message()));
+            return end;
+        });
+    }
+
+    /**
+     * After a broker restart: how a published job that has no end on disk ended, or null when it never
+     * started and still waits for the queue. Nothing that was admitted runs again: unless it concluded, it
+     * was {@code interrupted}. {@code record} is its task record: a store written before conclusions kept
+     * their result has it only there.
+     */
+    synchronized EventOutcome.Verdict recover(String taskId, EventOutcome.Verdict record, EventOutcome.Verdict interrupted) throws Exception {
+        JSONObject wake = find(state, taskId);
+        boolean ran = record.state().equals("running");
+        String at = wake == null ? "" : wake.getString("state");
+        if (!ran && (wake == null || WakeState.WAITING.contains(at))) return null;
+        boolean ended = at.equals("concluded") && !Set.of("queued", "running").contains(record.state());
+        return conclude(taskId, ended ? record : interrupted);
+    }
+
+    // ---------------------------------------------------------------- what waits for the user
+
+    private enum Ask { PROPOSAL, GRANT, BLOCKED }
+
+    private record Attention(Ask ask, JSONObject item) {}
+
+    /**
+     * The one thing each binding has to say to the user now: a run that asks, else a schedule that asks,
+     * else, while nothing of it is being worked on, why its newest run stopped. Every list, count and card
+     * comes from here, so a binding never asks twice.
+     */
+    private Map<String, Attention> attention() throws Exception {
+        long now = clock.getAsLong();
+        Map<String, Attention> result = new LinkedHashMap<>();
+        JSONObject bindings = state.getJSONObject("bindings");
+        List<JSONObject> pending = new ArrayList<>();
+        for (Iterator<String> it = bindings.keys(); it.hasNext(); ) {
+            JSONObject binding = bindings.getJSONObject(it.next());
+            if (binding.optBoolean("grantPending")) pending.add(binding);
+        }
+        pending.sort(Comparator.comparingLong(r -> r.optLong("updatedAt")));
+        for (JSONObject binding : pending) result.put(binding.getString("id"), new Attention(Ask.GRANT, binding));
+        Map<String, JSONObject> newest = new LinkedHashMap<>();
+        JSONArray wakes = state.getJSONArray("wakes");
+        for (int i = 0; i < wakes.length(); i++) {
+            JSONObject wake = wakes.getJSONObject(i);
+            String id = wake.getString("bindingId");
+            newest.remove(id);
+            newest.put(id, wake);
+            if (!WakeState.OPEN.contains(wake.getString("state"))) continue;
+            result.remove(id);
+            result.put(id, new Attention(Ask.PROPOSAL, wake));
+        }
+        for (Map.Entry<String, JSONObject> entry : newest.entrySet()) {
+            JSONObject wake = entry.getValue(), binding = bindings.optJSONObject(entry.getKey());
+            // A binding changed or granted since then has answered the question this run stopped on.
+            if (result.containsKey(entry.getKey()) || binding == null || !wake.getString("state").equals("finished") || !"needs_user".equals(wake.optString("outcome"))
+                    || wake.has("acknowledgedAt") || now - wake.getLong("settledAt") >= BLOCKED_TTL_MS || standing(state, wake) != binding
+                    || binding.optLong("grantRevision") > wake.optLong("endRevision", binding.getLong("revision"))) continue;
+            result.put(entry.getKey(), new Attention(Ask.BLOCKED, wake));
+        }
+        return result;
+    }
+
+    private JSONArray asking(Ask ask) throws Exception {
+        JSONArray result = new JSONArray();
+        for (Attention attention : attention().values()) {
+            if (attention.ask() != ask) continue;
+            JSONObject row = ask == Ask.GRANT ? new JSONObject(attention.item().toString()) : shown(state, attention.item());
+            row.remove("noticePending");
+            result.put(row);
+        }
+        return result;
+    }
+
+    /** Schedules an agent made or changed that the user has not answered yet, oldest first, and that have no run asking for them. */
+    synchronized JSONArray pendingGrants() throws Exception { return asking(Ask.GRANT); }
+
+    /** Standing bindings whose newest run stopped because it needs the user and was not acknowledged. */
+    synchronized JSONArray blockedRuns() throws Exception { return asking(Ask.BLOCKED); }
+
+    /** Runs that ask the user, now or again after a snooze. */
+    synchronized JSONArray proposals(Caller caller) throws Exception {
+        JSONArray all = asking(Ask.PROPOSAL), result = new JSONArray();
+        for (int i = 0; i < all.length(); i++)
+            if (caller.isUser() || all.getJSONObject(i).getString("threadId").equals(caller.threadId())) result.put(all.getJSONObject(i));
+        return result;
+    }
+
+    /** User-only: the user has seen why a run stopped. */
+    synchronized JSONObject acknowledge(String taskId) throws Exception {
+        return change(next -> {
+            JSONObject wake = wakeIn(next, taskId);
+            if (!wake.getString("state").equals("finished")) throw new IllegalStateException("EVENT_WAKE_NOT_FINISHED");
+            return new JSONObject(wake.put("acknowledgedAt", clock.getAsLong()).toString());
         });
     }
 
@@ -389,25 +735,68 @@ final class ProactiveEventBus {
             if (!caller.isUser() && !"agent".equals(binding.optString("createdBy"))) throw new SecurityException("EVENT_BINDING_USER_OWNED");
             int dropped = settle(next, d -> d.getString("bindingId").equals(id) && Set.of("pending", "buffered").contains(d.getString("state")), "dropped", "binding_deleted");
             next.getJSONObject("bindings").remove(id);
+            withdraw(next, binding, caller.isUser(), clock.getAsLong());
             return new JSONObject().put("deleted", id).put("droppedDeliveries", dropped);
         });
     }
 
-    /** User-only: change whether a binding may wake its conversation by itself, and with which permission. */
-    synchronized JSONObject authorize(String id, String authorization, String permissionMode, long expectedRevision) throws Exception {
+    /**
+     * User-only: let a binding wake its conversation by itself within its requested scope, or say no. Either
+     * answers what the binding asks, including a run that waits for the same answer. A no also takes back
+     * whatever is in force, the whole schedule's grant or a single confirmed run, with its jobs.
+     * {@code expectedDecision} names the question that was open when the user answered.
+     */
+    synchronized JSONObject authorize(Caller caller, String id, String authorization, String permissionMode, long expectedRevision, Long expectedDecision) throws Exception {
         return change(next -> {
-            JSONObject binding = owned(next, Caller.user(), id);
-            if (expectedRevision > 0 && binding.getLong("revision") != expectedRevision) throw new IllegalStateException("EVENT_BINDING_STALE_REVISION");
+            JSONObject binding = owned(next, caller, id);
+            if (expectedRevision > 0 && binding.getLong("revision") != expectedRevision || expectedDecision != null && binding.optLong("decision") != expectedDecision)
+                throw new IllegalStateException("EVENT_BINDING_STALE_REVISION");
             if (!Set.of("preauthorized", "proposal").contains(authorization)) throw new IllegalArgumentException("EVENT_AUTHORIZATION_INVALID");
-            String permission = permissionMode == null || permissionMode.isEmpty() ? binding.getString("permissionMode") : permissionMode;
-            if (!PERMISSION_MODES.contains(permission)) throw new IllegalArgumentException("EVENT_PERMISSION_MODE_INVALID");
-            if (ProactiveEventSources.LIVE_TRYON.equals(binding.optString("source"))
-                    && (!"proposal".equals(authorization) || !"readOnly".equals(permission)))
+            if (binding.optBoolean("once")) throw new IllegalArgumentException("EVENT_WAIT_IMMUTABLE");
+            String permission = permission(permissionMode, binding);
+            boolean yes = "preauthorized".equals(authorization);
+            if (ProactiveEventSources.LIVE_TRYON.equals(binding.optString("source")) && (yes || !"readOnly".equals(permission)))
                 throw new IllegalArgumentException("EVENT_LIVE_INVITATION_POLICY");
-            binding.put("authorization", authorization).put("permissionMode", permission).put("revision", binding.getLong("revision") + 1)
-                    .put("updatedAt", clock.getAsLong());
+            long now = clock.getAsLong();
+            if (yes) {
+                consented(caller, binding, expectedRevision, expectedDecision == null ? 0 : expectedDecision);
+                answer(next, binding, permission, now);
+                return new JSONObject(binding.toString());
+            }
+            boolean ends = inForce(next, binding);
+            if (binding.optBoolean("grantPending") && !ends) {
+                for (JSONObject wake : asked(next, binding)) decide(next, wake, binding, "declined", permission, now);
+                answered(binding);
+            }
+            if (ends || !binding.getString("permissionMode").equals(permission)) ungrant(binding, permission, now);
+            if (ends) {
+                binding.put("authRevision", binding.getLong("revision"));
+                withdraw(next, binding, true, now);
+            }
             return new JSONObject(binding.toString());
         });
+    }
+
+    /**
+     * The user's yes to the binding, whichever card it came from: the grant and the runs that wait for that
+     * answer change together, so the run that asked is the one that runs and no second one is made. A
+     * mode that takes away what jobs of this version may do ends the version first.
+     */
+    private void answer(JSONObject next, JSONObject binding, String permission, long now) throws Exception {
+        List<JSONObject> asked = asked(next, binding);
+        EventReach allowed = EventReach.granted(permission, binding.opt("requestedScope"));
+        boolean ends = inForce(next, binding) && !allowed.covers(allowance(binding)) || runExceeds(next, binding, allowed);
+        grant(binding, permission, now);
+        if (ends) binding.put("authRevision", binding.getLong("revision"));
+        for (JSONObject wake : asked) decide(next, wake, binding, "confirmed", permission, now);
+        if (ends) withdraw(next, binding, true, now);
+    }
+
+    /** The mode an answer names, or the binding's own when it names none. */
+    private static String permission(String named, JSONObject binding) throws Exception {
+        String permission = named == null || named.isEmpty() ? binding.getString("permissionMode") : named;
+        if (!PERMISSION_MODES.contains(permission)) throw new IllegalArgumentException("EVENT_PERMISSION_MODE_INVALID");
+        return permission;
     }
 
     synchronized boolean hasActiveBinding(String source) throws Exception {
@@ -577,7 +966,7 @@ final class ProactiveEventBus {
         JSONArray wakes = next.getJSONArray("wakes"), keptWakes = new JSONArray();
         for (int i = 0; i < wakes.length(); i++) {
             JSONObject wake = wakes.getJSONObject(i);
-            if (!Set.of("materializing", "queued", "proposed", "snoozed", "confirmed").contains(wake.getString("state"))) continue;
+            if (!WakeState.unfinished(wake) && !wake.optBoolean("closePending")) continue;
             keptWakes.put(wake);
             JSONArray ids = wake.getJSONArray("eventIds");
             for (int j = 0; j < ids.length(); j++) needed.add(ids.getString(j));
@@ -810,11 +1199,9 @@ final class ProactiveEventBus {
         JSONArray wakes = next.getJSONArray("wakes");
         for (int i = 0; i < wakes.length(); i++) {
             JSONObject wake = wakes.getJSONObject(i);
-            String state = wake.getString("state");
-            boolean running = wake.getString("kind").equals("wake") && Set.of("materializing", "queued").contains(state) || state.equals("confirmed");
-            if (kind.equals("wake") && running && wake.getString("threadId").equals(binding.getString("threadId"))) return true;
-            boolean open = wake.getString("kind").equals("proposal") && Set.of("materializing", "proposed", "snoozed").contains(state);
-            if (kind.equals("proposal") && open && wake.getString("bindingId").equals(binding.getString("id"))) return true;
+            boolean undecided = WakeState.undecided(wake), working = WakeState.unfinished(wake) && !undecided;
+            if (kind.equals("wake") && working && wake.getString("threadId").equals(binding.getString("threadId"))) return true;
+            if (kind.equals("proposal") && undecided && wake.getString("bindingId").equals(binding.getString("id"))) return true;
         }
         return false;
     }
@@ -838,6 +1225,7 @@ final class ProactiveEventBus {
         JSONObject wake = new JSONObject().put("taskId", taskId).put("kind", kind).put("state", "materializing")
                 .put("bindingId", bindingId).put("threadId", thread).put("eventIds", eventIds).put("createdAt", now)
                 .put("binding", new JSONObject(binding.toString()));
+        if (kind.equals("wake") && binding.has("executionScope")) wake.put("executionScope", binding.getJSONObject("executionScope"));
         next.getJSONArray("wakes").put(wake);
         if (binding.optBoolean("once")) next.getJSONObject("bindings").remove(bindingId);
         return new JSONObject(wake.toString());
@@ -897,8 +1285,7 @@ final class ProactiveEventBus {
             JSONObject wake = wakes.getJSONObject(i);
             // The 24-hour answer window restarts when a snoozed proposal asks again; a snoozed one never expires.
             if (!wake.getString("state").equals("proposed") || now - wake.optLong("proposedAt", wake.getLong("createdAt")) < PROPOSAL_TTL_MS) continue;
-            wake.remove("noticePending");
-            wake.put("state", "expired").put("settledAt", now);
+            WakeState.move(wake, "expired", now);
             String task = wake.getString("taskId");
             settle(next, d -> d.getString("taskId").equals(task) && d.getString("state").equals("proposed"), "expired", "proposal_expired");
         }
@@ -912,32 +1299,47 @@ final class ProactiveEventBus {
         return result;
     }
 
-    private static JSONObject wakeIn(JSONObject next, String taskId) throws Exception {
-        JSONArray wakes = next.getJSONArray("wakes");
+    private static JSONObject find(JSONObject from, String taskId) throws Exception {
+        JSONArray wakes = from.getJSONArray("wakes");
         for (int i = 0; i < wakes.length(); i++) if (wakes.getJSONObject(i).getString("taskId").equals(taskId)) return wakes.getJSONObject(i);
-        throw new IllegalArgumentException("EVENT_WAKE_NOT_FOUND");
+        return null;
     }
 
-    /** The TaskBroker job of a wake now exists (a wake is queued, a proposal awaits the user). */
-    synchronized void materialized(String taskId) throws Exception {
-        change(next -> {
+    private static JSONObject wakeIn(JSONObject next, String taskId) throws Exception {
+        JSONObject wake = find(next, taskId);
+        if (wake == null) throw new IllegalArgumentException("EVENT_WAKE_NOT_FOUND");
+        return wake;
+    }
+
+    /**
+     * The task files of a wake now exist: a wake is queued, a proposal awaits the user. True when its job
+     * may be handed to the task queue, which runs only what is queued here.
+     */
+    synchronized boolean materialized(String taskId) throws Exception {
+        return change(next -> {
             JSONObject wake = wakeIn(next, taskId);
-            if (!wake.getString("state").equals("materializing")) return null;
+            if (!wake.getString("state").equals("materializing")) return false;
             boolean auto = wake.getString("kind").equals("wake");
-            wake.put("state", auto ? "queued" : "proposed");
-            if (!auto) wake.put("proposedAt", clock.getAsLong()).put("noticePending", true);
+            WakeState.move(wake, auto ? "queued" : "proposed", clock.getAsLong());
             settle(next, d -> d.getString("taskId").equals(taskId) && Set.of("waking", "proposing").contains(d.getString("state")), auto ? "woken" : "proposed", null);
-            return null;
+            return auto;
         });
     }
 
-    // The marker is written with the proposal, so a process exit cannot lose the handoff.
+    // The marker is written with the proposal, or with its expiry, so a process exit cannot lose the handoff.
     // Old, already visible proposals have no marker. Snoozing starts a new delivery generation.
-    record Notice(String taskId, int snoozeCount) {
-        boolean matches(JSONObject wake) {
-            return wake.optBoolean("noticePending") && "proposed".equals(wake.optString("state"))
-                    && snoozeCount == wake.optInt("snoozeCount") && taskId.equals(wake.optString("taskId"));
+    record Notice(String taskId, int snoozeCount, boolean expired) {
+        static Notice of(JSONObject wake) {
+            return new Notice(wake.optString("taskId"), wake.optInt("snoozeCount"), "expired".equals(wake.optString("state")));
         }
+
+        /** An expired proposal's notice follows its task record, which has to say so first. */
+        static boolean due(JSONObject wake) {
+            return wake.optBoolean("noticePending") && ("proposed".equals(wake.optString("state"))
+                    || "expired".equals(wake.optString("state")) && !wake.optBoolean("closePending"));
+        }
+
+        boolean matches(JSONObject wake) { return due(wake) && equals(of(wake)); }
     }
 
     synchronized List<Notice> pendingNotices() throws Exception {
@@ -945,8 +1347,7 @@ final class ProactiveEventBus {
         JSONArray wakes = state.getJSONArray("wakes");
         for (int i = 0; i < wakes.length(); i++) {
             JSONObject wake = wakes.getJSONObject(i);
-            if (wake.optBoolean("noticePending") && "proposed".equals(wake.optString("state")))
-                result.add(new Notice(wake.getString("taskId"), wake.optInt("snoozeCount")));
+            if (Notice.due(wake)) result.add(Notice.of(wake));
         }
         return result;
     }
@@ -965,46 +1366,59 @@ final class ProactiveEventBus {
     }
 
     /** Open TaskBroker jobs whose `done` marker the integration layer should watch. */
-    synchronized List<String> runningTasks() throws Exception {
+    synchronized List<String> executing() throws Exception { return tasksIn(WakeState.EXECUTING); }
+
+    /** Jobs that wait for the task queue, which may not have been handed them yet. */
+    synchronized List<String> waiting() throws Exception { return tasksIn(WakeState.WAITING); }
+
+    private List<String> tasksIn(Set<String> states) throws Exception {
         List<String> result = new ArrayList<>();
         JSONArray wakes = state.getJSONArray("wakes");
         for (int i = 0; i < wakes.length(); i++)
-            if (Set.of("queued", "confirmed").contains(wakes.getJSONObject(i).getString("state"))) result.add(wakes.getJSONObject(i).getString("taskId"));
+            if (states.contains(wakes.getJSONObject(i).getString("state"))) result.add(wakes.getJSONObject(i).getString("taskId"));
         return result;
     }
 
-    synchronized void taskFinished(String taskId, String outcome) throws Exception {
-        change(next -> {
-            JSONObject wake = wakeIn(next, taskId);
-            if (Set.of("queued", "confirmed").contains(wake.getString("state")))
-                wake.put("state", "finished").put("outcome", line(outcome, 40)).put("settledAt", clock.getAsLong());
-            return null;
-        });
+    /** The job's task record is complete. {@code reason} is its own stable message code, shown when the outcome needs the user. */
+    synchronized void taskFinished(String taskId, String outcome, JSONObject reason) throws Exception {
+        if (!WakeState.EXECUTING.contains(wakeIn(state, taskId).getString("state"))) return;
+        EventOutcome.Verdict end = conclude(taskId, new EventOutcome.Verdict(outcome, reason == null ? "" : reason.optString("message")));
+        change(next -> WakeState.move(wakeIn(next, taskId), "finished", clock.getAsLong()).put("outcome", end.state()).put("reason", reason));
     }
 
-    /** User-only: run a proposal. Returns the wake so the caller can publish its job. */
-    synchronized JSONObject confirm(String taskId, String permissionMode) throws Exception {
+    private static JSONObject openProposal(JSONObject next, String taskId) throws Exception {
+        JSONObject wake = wakeIn(next, taskId);
+        if (!WakeState.OPEN.contains(wake.getString("state"))) throw new IllegalStateException("EVENT_PROPOSAL_NOT_OPEN");
+        return wake;
+    }
+
+    /**
+     * User-only: run a proposal. The yes covers this wake alone, or with {@code always} the binding too
+     * ({@link #answer}). Returns the wake.
+     */
+    synchronized JSONObject confirm(Caller caller, String taskId, String permissionMode, long expectedRevision, boolean always) throws Exception {
         return change(next -> {
-            JSONObject wake = wakeIn(next, taskId);
-            if (!OPEN_PROPOSAL.contains(wake.getString("state"))) throw new IllegalStateException("EVENT_PROPOSAL_NOT_OPEN");
-            wake.remove("snoozeUntil");
-            String permission = permissionMode == null || permissionMode.isEmpty() ? wake.getJSONObject("binding").getString("permissionMode") : permissionMode;
-            if (!PERMISSION_MODES.contains(permission)) throw new IllegalArgumentException("EVENT_PERMISSION_MODE_INVALID");
-            wake.remove("noticePending");
-            wake.put("state", "confirmed").put("permissionMode", permission).put("settledAt", clock.getAsLong());
-            settle(next, d -> d.getString("taskId").equals(taskId) && d.getString("state").equals("proposed"), "woken", null);
+            JSONObject wake = openProposal(next, taskId), binding = standing(next, wake);
+            if (binding == null) throw new IllegalStateException("EVENT_BINDING_STALE_REVISION");
+            String permission = permission(permissionMode, binding);
+            if (always && binding.optBoolean("once")) throw new IllegalArgumentException("EVENT_WAIT_IMMUTABLE");
+            // The wake itself is the question this answers, so no other answer can have been given to it.
+            consented(caller, binding, expectedRevision, binding.optLong("decision"));
+            if (always) answer(next, binding, permission, clock.getAsLong());
+            else {
+                answered(binding);
+                decide(next, wake, binding, "confirmed", permission, clock.getAsLong());
+            }
             return new JSONObject(wake.toString());
         });
     }
 
+    /** User-only: this run does not happen. It also answers the question of a new schedule, which asked through this run. */
     synchronized JSONObject decline(String taskId) throws Exception {
         return change(next -> {
-            JSONObject wake = wakeIn(next, taskId);
-            if (!OPEN_PROPOSAL.contains(wake.getString("state"))) throw new IllegalStateException("EVENT_PROPOSAL_NOT_OPEN");
-            wake.remove("snoozeUntil");
-            wake.remove("noticePending");
-            wake.put("state", "declined").put("settledAt", clock.getAsLong());
-            settle(next, d -> d.getString("taskId").equals(taskId) && d.getString("state").equals("proposed"), "declined", null);
+            JSONObject wake = openProposal(next, taskId), binding = standing(next, wake);
+            if (binding != null) answered(binding);
+            decide(next, wake, binding, "declined", null, clock.getAsLong());
             return new JSONObject(wake.toString());
         });
     }
@@ -1017,12 +1431,10 @@ final class ProactiveEventBus {
     synchronized JSONObject snooze(String taskId, long until) throws Exception {
         return change(next -> {
             long now = clock.getAsLong();
-            JSONObject wake = wakeIn(next, taskId);
-            if (!wake.getString("kind").equals("proposal") || !OPEN_PROPOSAL.contains(wake.getString("state")))
-                throw new IllegalStateException("EVENT_PROPOSAL_NOT_OPEN");
+            JSONObject wake = openProposal(next, taskId);
             if (until < now + MIN_SNOOZE_MS || until > now + MAX_SNOOZE_MS) throw new IllegalArgumentException("EVENT_SNOOZE_OUT_OF_RANGE");
-            wake.remove("noticePending");
-            wake.put("state", "snoozed").put("snoozeUntil", until).put("snoozedAt", now).put("snoozeCount", wake.optInt("snoozeCount") + 1);
+            if (!wake.getString("state").equals("snoozed")) WakeState.move(wake, "snoozed", now);
+            wake.put("snoozeUntil", until).put("snoozedAt", now).put("snoozeCount", wake.optInt("snoozeCount") + 1);
             return new JSONObject(wake.toString());
         });
     }
@@ -1041,27 +1453,11 @@ final class ProactiveEventBus {
             for (int i = 0; i < wakes.length(); i++) {
                 JSONObject wake = wakes.getJSONObject(i);
                 if (!wake.getString("state").equals("snoozed") || wake.optLong("snoozeUntil") > now) continue;
-                wake.put("state", "proposed").put("proposedAt", now).put("resurfacedAt", now).put("lastSnoozeUntil", wake.getLong("snoozeUntil"));
-                wake.remove("snoozeUntil");
-                due.add(new JSONObject(wake.toString()));
-                wake.put("noticePending", true);
+                wake.put("resurfacedAt", now).put("lastSnoozeUntil", wake.getLong("snoozeUntil"));
+                due.add(new JSONObject(WakeState.move(wake, "proposed", now).toString()));
             }
             return due;
         });
-    }
-
-    synchronized JSONArray proposals(Caller caller) throws Exception {
-        JSONArray result = new JSONArray();
-        JSONArray wakes = state.getJSONArray("wakes");
-        for (int i = 0; i < wakes.length(); i++) {
-            JSONObject wake = wakes.getJSONObject(i);
-            if (!OPEN_PROPOSAL.contains(wake.getString("state"))) continue;
-            if (!caller.isUser() && !wake.getString("threadId").equals(caller.threadId())) continue;
-            JSONObject proposal = new JSONObject(wake.toString());
-            proposal.remove("noticePending");
-            result.put(proposal);
-        }
-        return result;
     }
 
     /** A wake with its events, for the turn the wake started. */
@@ -1177,16 +1573,13 @@ final class ProactiveEventBus {
                 String id = it.next();
                 if (bindings.getJSONObject(id).getString("threadId").equals(thread)) ids.add(id);
             }
-            for (String id : ids) bindings.remove(id);
+            for (String id : ids) withdraw(next, (JSONObject) bindings.remove(id), false, clock.getAsLong());
             int dropped = settle(next, d -> d.getString("threadId").equals(thread) && Set.of("pending", "buffered", "proposed").contains(d.getString("state")), "dropped", "thread_removed");
+            // A one-shot wait left the bindings when it fired: its proposal is all that is left of it.
             JSONArray wakes = next.getJSONArray("wakes");
             for (int i = 0; i < wakes.length(); i++) {
                 JSONObject wake = wakes.getJSONObject(i);
-                if (wake.getString("threadId").equals(thread) && OPEN_PROPOSAL.contains(wake.getString("state"))) {
-                    wake.remove("snoozeUntil");
-                    wake.remove("noticePending");
-                    wake.put("state", "declined").put("reason", "thread_removed");
-                }
+                if (wake.getString("threadId").equals(thread) && WakeState.undecided(wake)) WakeState.move(wake, "revoked", clock.getAsLong());
             }
             return new JSONObject().put("threadId", thread).put("bindingsRemoved", ids.size()).put("droppedDeliveries", dropped);
         });
@@ -1205,7 +1598,7 @@ final class ProactiveEventBus {
         JSONArray wakes = next.getJSONArray("wakes"), keptWakes = new JSONArray();
         for (int i = 0; i < wakes.length(); i++) {
             JSONObject wake = wakes.getJSONObject(i);
-            boolean live = Set.of("materializing", "queued", "proposed", "snoozed", "confirmed").contains(wake.getString("state"));
+            boolean live = WakeState.unfinished(wake) || wake.optBoolean("closePending");
             if (live || now - wake.optLong("settledAt", wake.getLong("createdAt")) < RETAIN_MS) {
                 keptWakes.put(wake);
                 JSONArray ids = wake.getJSONArray("eventIds");
@@ -1230,17 +1623,18 @@ final class ProactiveEventBus {
 
     synchronized JSONObject status() throws Exception {
         int pending = 0, buffered = 0, snoozed = 0;
+        JSONArray proposals = proposals(Caller.user());
         JSONArray deliveries = state.getJSONArray("deliveries");
         for (int i = 0; i < deliveries.length(); i++) {
             String s = deliveries.getJSONObject(i).getString("state");
             if (s.equals("pending")) pending++;
             if (s.equals("buffered")) buffered++;
         }
-        JSONArray wakes = state.getJSONArray("wakes");
-        for (int i = 0; i < wakes.length(); i++) if (wakes.getJSONObject(i).getString("state").equals("snoozed")) snoozed++;
+        for (int i = 0; i < proposals.length(); i++) if (proposals.getJSONObject(i).getString("state").equals("snoozed")) snoozed++;
         return new JSONObject().put("schema", "taku.events.status/1").put("liveTryOn", liveInvitationStatus()).put("bindings", state.getJSONObject("bindings").length())
                 .put("events", state.getJSONArray("events").length()).put("pendingDeliveries", pending).put("bufferedDeliveries", buffered)
-                .put("openProposals", proposals(Caller.user()).length()).put("snoozedProposals", snoozed)
+                .put("pendingGrants", pendingGrants().length()).put("blockedRuns", blockedRuns().length())
+                .put("openProposals", proposals.length()).put("snoozedProposals", snoozed)
                 .put("limits", new JSONObject().put("bindingsPerConversation", MAX_BINDINGS_PER_THREAD).put("bindings", MAX_BINDINGS)
                         .put("payloadBytes", MAX_PAYLOAD_BYTES).put("eventsPerWake", MAX_EVENTS_PER_WAKE).put("bufferedPerConversation", MAX_BUFFERED_PER_THREAD)
                         .put("sourceEventsPerMinute", SOURCE_EVENTS_PER_MINUTE).put("conversationEmitsPerHour", THREAD_EMITS_PER_HOUR)

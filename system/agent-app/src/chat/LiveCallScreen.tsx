@@ -35,6 +35,8 @@ interface LiveCallScreenProps extends LivePromptActions {
   onToggleVideo: (next: 'none' | 'screen') => void;
   onToggleMic: () => void;
   onHangup: () => void;
+  /** What waits for the user's answer, just above the call's controls. */
+  prompt?: React.ReactNode;
 }
 
 /** Immersive Live Talk (297:433). Keep the in-progress caption out of completed messages. */
@@ -51,6 +53,7 @@ export function LiveCallScreen({
   onHangup,
   onConfirm,
   onRetryVideo,
+  prompt,
 }: LiveCallScreenProps) {
   const ct = chatText(language);
   const [now, setNow] = useState(() => Date.now());
@@ -198,6 +201,7 @@ export function LiveCallScreen({
           “{partial.text}”
         </Text>}
       </View>
+      {prompt && <View style={styles.prompt}>{prompt}</View>}
       <View style={[styles.controls, {paddingBottom: insetBottom + CONTROLS_BOTTOM}]}>
         <View style={styles.leftGroup}>
           <LiveCallButton
@@ -305,6 +309,7 @@ const styles = StyleSheet.create({
   capture: {alignItems: 'center', paddingHorizontal: 24, gap: 20, paddingBottom: 16},
   wave: {width: 66, height: 28},
   caption: {textAlign: 'center', color: INK},
+  prompt: {paddingHorizontal: chatMetrics.side},
   controls: {
     flexDirection: 'row',
     alignItems: 'center',

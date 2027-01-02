@@ -126,14 +126,14 @@ final class MemoryValidityTests {
         JSONObject paraphrase=chat("paraphrase","美术馆那边周五晚七点半会开海棠小组的春季画册讨论会");
         JSONObject rebuilt=node("new:rebuilt","春季画册","active",paraphrase).put("summary",text);
         store.applyGraph(new JSONArray().put(rebuilt),List.of(paraphrase),store.now());
-        test.check(!store.query("graph",new JSONObject(),true,true).toString().contains("春季画册"),
+        test.check(!store.query("graph",new JSONObject(),true).toString().contains("春季画册"),
                 "a paraphrased capture cannot rebuild the same canonical graph fact");
         test.check(!search("美术馆","history").toString().contains(paraphrase.getString("id"))
                 && cite(paraphrase.getString("id")).length()==0,"forgotten graph fact cannot return as raw evidence");
         JSONObject changed=chat("changed","海棠小组周五的画册会改到20:45举行");
         rebuilt.put("when","12-25 20:45").put("evidence",new JSONArray().put(changed.getString("ref")));
         store.applyGraph(new JSONArray().put(rebuilt),List.of(changed),store.now());
-        test.check(store.query("graph",new JSONObject(),true,true).toString().contains("20:45"),
+        test.check(store.query("graph",new JSONObject(),true).toString().contains("20:45"),
                 "a changed event is independent of the old canonical fact");
         String meeting="玉兰季刊周六上午十点一起校对第三章";
         JSONObject notif=store.ingest(source,"notification","主编","主编\n"+meeting,generation);
@@ -162,7 +162,7 @@ final class MemoryValidityTests {
                 .put(new JSONObject().put("name","信用卡账单"))).put("done",new JSONArray()));
         store.deleteBoardItem("active","信用卡账单");
         store.applyGraph(new JSONArray().put(proposal.put("title","本月信用卡账单")),List.of(source),store.now());
-        test.check(!store.query("graph",new JSONObject(),true,true).toString().contains("信用卡账单"),"board removal covers graph and a reworded rebuild");
+        test.check(!store.query("graph",new JSONObject(),true).toString().contains("信用卡账单"),"board removal covers graph and a reworded rebuild");
         store.saveProfile(store.now(),new JSONObject().put("people",new JSONArray().put(new JSONObject()
                 .put("name","小周").put("notes",new JSONArray().put("喜欢看海上日出")))));
         store.deleteProfileItem("note","小周","喜欢看海上日出");
@@ -170,7 +170,7 @@ final class MemoryValidityTests {
         for(String who:List.of("小周","小林")) proposals.put(node("new:"+who,who,"active",source)
                 .put("people",new JSONArray().put(who)).put("summary","喜欢看海上日出"));
         store.applyGraph(proposals,List.of(source),store.now());
-        String graph=store.query("graph",new JSONObject(),true,true).toString();
+        String graph=store.query("graph",new JSONObject(),true).toString();
         test.check(graph.contains("小林")&&!graph.contains("小周"),"suppression preserves a different person");
     }
 
@@ -252,7 +252,7 @@ final class MemoryValidityTests {
         test.check(!pending.contains("蓝鲸路") && pending.contains(keep),"organizer gets only unrelated text");
         JSONObject sanitized=store.read(mixed.getString("id"),false);
         store.applyGraph(new JSONArray().put(independent),List.of(sanitized),store.now());
-        test.check(store.query("graph",new JSONObject(),true,true).toString().contains(keep)
+        test.check(store.query("graph",new JSONObject(),true).toString().contains(keep)
                 && detail(mixed).toString().contains(keep),"mixed-page survivor can rebuild its graph node immediately");
         test.fails(()->detail(copy),"unmodified copy stays hidden");
         JSONObject edited=store.updateFromOpenAccess(new JSONObject().put("id",copy.getString("id")).put("revision",1)
@@ -299,7 +299,7 @@ final class MemoryValidityTests {
                 .put(new JSONObject().put("name",monday)).put(new JSONObject().put("name",wednesday)))
                 .put("done",new JSONArray()));
         store.deleteBoardItem("active",monday);
-        String graph=store.query("graph",new JSONObject(),true,true).toString();
+        String graph=store.query("graph",new JSONObject(),true).toString();
         test.check(!graph.contains(monday) && graph.contains(wednesday)
                 && store.agentBoardView().toString().contains(wednesday),"dismissing Monday leaves Wednesday visible");
         test.check(!search("羽毛球训练","current").toString().contains(a.getString("id"))
@@ -433,7 +433,7 @@ final class MemoryValidityTests {
                 .put(new JSONObject().put("name",name).put("state","12月23日中午"))).put("done",new JSONArray()));
         test.fails(()->store.deleteBoardItem("active",name),"ambiguous board name cannot choose a row");
         store.deleteBoardItem("active",name,"12月21日中午");
-        String graph=store.query("graph",new JSONObject(),true,true).toString();
+        String graph=store.query("graph",new JSONObject(),true).toString();
         test.check(!graph.contains("12-21 12:00") && graph.contains("12-23 12:00")
                 && store.agentBoardView().toString().contains("12月23日中午"),"same title on a different date is independent");
     }
@@ -452,7 +452,7 @@ final class MemoryValidityTests {
         store.saveBoard(store.now(),new JSONObject().put("active",rows).put("done",new JSONArray()));
         store.deleteBoardItem("active",name,"12-23 09:00 in the studio");
         String board=store.agentBoardView().toString();
-        String graph=store.query("graph",new JSONObject(),true,true).toString();
+        String graph=store.query("graph",new JSONObject(),true).toString();
         for(String view:List.of(board,graph))
             test.check(!view.contains("12-23 09:00") && view.contains("12-23 14:00") && view.contains("12-24 09:00"),
                     "only the selected session is suppressed");

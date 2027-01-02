@@ -82,10 +82,10 @@ test('each failure of a call opens the page that the call names, in a link Setti
     ['PROVIDER_NOT_CONFIGURED', fix('local-endpoint', 'local'), 'liveErrNoServer', 'liveSetServer', voice('local')],
     ['PROVIDER_REMOVED', fix('local-endpoint', 'local'), 'liveErrNoServer', 'liveSetServer', voice('local')],
     ['PROVIDER_AUTH_FAILED', fix('local-endpoint', 'local'), 'liveErrServerAuth', 'liveSetServer', voice('local')],
-    ['PROVIDER_NOT_CONFIGURED', fix('provider'), 'liveErrUnsupported', 'liveOpenAudioSettings', {name: 'voice', params: {picker: 'live'}}],
-    ['UNSUPPORTED_PROFILE', fix('provider'), 'liveErrUnsupported', 'liveOpenAudioSettings', {name: 'voice', params: {picker: 'live'}}],
-    ['PROVIDER_QUOTA_EXHAUSTED', fix('provider'), 'liveErrQuota', 'liveOpenAudioSettings', {name: 'voice', params: {picker: 'live'}}],
-    ['PROVIDER_BILLING', fix('provider'), 'liveErrBilling', 'liveOpenAudioSettings', {name: 'voice', params: {picker: 'live'}}],
+    ['PROVIDER_NOT_CONFIGURED', fix('provider'), 'liveErrUnsupported', 'liveOpenAudioSettings', {name: 'liveProvider'}],
+    ['UNSUPPORTED_PROFILE', fix('provider'), 'liveErrUnsupported', 'liveOpenAudioSettings', {name: 'liveProvider'}],
+    ['PROVIDER_QUOTA_EXHAUSTED', fix('provider'), 'liveErrQuota', 'liveOpenAudioSettings', {name: 'liveProvider'}],
+    ['PROVIDER_BILLING', fix('provider'), 'liveErrBilling', 'liveOpenAudioSettings', {name: 'liveProvider'}],
   ];
   for (const [error, remediation, key, label, page] of cases) {
     const info = liveToastForError(error, remediation), button = liveFix(info);

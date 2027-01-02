@@ -93,7 +93,7 @@ final class ProactiveEvents {
                         JSONObject proposal = bus.pendingProposal(notice);
                         if (proposal == null) continue;
                         // Also recover a crash between the snooze transition and its task file write.
-                        if (notice.snoozeCount() > 0 && !jobs.resurfaced(proposal, clock.getAsLong())) continue;
+                        if (!notice.expired() && notice.snoozeCount() > 0 && !jobs.resurfaced(proposal, clock.getAsLong())) continue;
                     }
                     // Android can queue this broadcast behind an alarm reading proposals via control().
                     jobs.notifyUser(notice.taskId());
@@ -110,13 +110,11 @@ final class ProactiveEvents {
         if (lastTick != Long.MIN_VALUE && now - lastTick < 1000) return 0;
         lastTick = now;
         // Finished jobs first, so a conversation they unblock can wake in this same tick.
-        for (String task : bus.runningTasks()) {
+        for (String task : bus.executing()) {
             String outcome = jobs.outcome(task);
-            if (outcome != null) { bus.taskFinished(task, outcome); continue; }
-            JSONObject wake = bus.wake(task);
-            // A confirmation whose job write was interrupted is completed here.
-            if (wake.getString("state").equals("confirmed") && !new File(new File(jobs.tasks, task), "ready").exists()) jobs.confirmed(wake, now);
+            if (outcome != null) bus.taskFinished(task, outcome, jobs.reason(task));
         }
+        settleJobs(now);
         // Snoozed proposals whose time came ask the user again; settled device transitions become events.
         bus.resurfaceDue();
         ProactiveEventSources.publishSettled(bus, deviceContext, now);
@@ -129,10 +127,58 @@ final class ProactiveEvents {
         return created;
     }
 
+    /**
+     * Bring the job files to what the bus committed: an ended wake is closed, and one that waits for the
+     * queue is handed over. Both stay pending on the bus until their files are written, so an interrupted
+     * step is completed on a later call.
+     */
+    private synchronized void settleJobs(long now) throws Exception {
+        for (JSONObject wake : bus.unclosed()) {
+            jobs.close(wake, now);
+            bus.closed(wake.getString("taskId"));
+        }
+        for (String task : bus.waiting()) if (jobs.unpublished(task)) handOver(bus.wake(task), now);
+    }
+
+    private void handOver(JSONObject wake, long now) {
+        try {
+            if (wake.getString("state").equals("confirmed")) jobs.confirmed(wake, now);
+            else jobs.publish(wake);
+        } catch (Exception failure) {
+            // It stays queued on the bus and is handed over on a later tick, unless its grant goes first.
+            System.err.println("Event job not handed over yet: " + failure.getMessage());
+        }
+    }
+
+    /**
+     * The task queue is about to run [request]: whether its event job may still run, with the permission
+     * the bus holds for it rather than the one its task file says. Without the bus no event job runs.
+     */
+    static boolean admitShared(JSONObject request) throws Exception {
+        ProactiveEvents value = shared;
+        JSONObject wake = value == null ? null : value.bus.admit(request.getString("id"), request.optString("conversationId"));
+        if (wake == null) return false;
+        request.put("permissionMode", EventReach.mode(wake));
+        return true;
+    }
+
+    /** How task [taskId] ends ({@link ProactiveEventBus#conclude}). A task that is no wake of the bus ends as it says. */
+    static EventOutcome.Verdict concludeShared(String taskId, EventOutcome.Verdict reached) throws Exception {
+        ProactiveEvents value = shared;
+        return value == null ? reached : value.bus.conclude(taskId, reached);
+    }
+
+    /** {@link ProactiveEventBus#recover}. Without the bus only what had visibly started is ended here; the queue refuses the rest. */
+    static EventOutcome.Verdict recoverShared(String taskId, EventOutcome.Verdict record, EventOutcome.Verdict interrupted) throws Exception {
+        ProactiveEvents value = shared;
+        if (value == null) return record.state().equals("running") ? interrupted : null;
+        return value.bus.recover(taskId, record, interrupted);
+    }
+
     private int materialize(JSONObject wake, long now) {
         try {
             jobs.materialize(wake, now);
-            bus.materialized(wake.getString("taskId"));
+            if (bus.materialized(wake.getString("taskId"))) handOver(bus.wake(wake.getString("taskId")), now);
             return 1;
         } catch (Exception failure) {
             // The wake stays `materializing` and is retried on the next tick with the same task ID.
@@ -143,8 +189,11 @@ final class ProactiveEvents {
 
     // ---------------------------------------------------------------- agent tool
 
-    static final Set<String> TOOL_ACTIONS = Set.of("list", "subscribe", "unsubscribe", "read_buffer", "clear_buffer", "emit", "wait");
-    private static final Set<String> BUS_INTERNAL = Set.of("list", "subscribe", "unsubscribe", "read_buffer", "clear_buffer", "wait");
+    static final Set<String> TOOL_ACTIONS = Set.of("list", "subscribe", "unsubscribe", "read_buffer", "clear_buffer", "emit", "wait", "report_blocked");
+    private static final Set<String> BUS_INTERNAL = Set.of("list", "subscribe", "unsubscribe", "read_buffer", "clear_buffer", "wait", "report_blocked");
+    private static final Map<String, EventOutcome.Obstacle> BLOCKED_REASONS = Map.of(
+            "permission", EventOutcome.Obstacle.EVENT_NEEDS_PERMISSION, "sign_in", EventOutcome.Obstacle.EVENT_NEEDS_SIGN_IN,
+            "confirmation", EventOutcome.Obstacle.EVENT_NEEDS_CONFIRMATION);
 
     /**
      * Whether a tool call only reads or edits this conversation's own bindings and buffer. Those calls
@@ -167,7 +216,14 @@ final class ProactiveEvents {
                 .put("properties", new JSONObject().put("start", string(5)).put("end", string(5)).put("timeZone", string(80)));
         JSONObject cron = property("object").put("additionalProperties", false).put("required", new JSONArray().put("expr"))
                 .put("properties", new JSONObject().put("expr", string(120)).put("timeZone", string(80)));
+        JSONObject scope = property("object").put("additionalProperties", false).put("required", new JSONArray().put("capabilities"))
+                .put("properties", new JSONObject()
+                        .put("capabilities", property("array").put("maxItems", EventExecutionScope.CAPABILITIES.size())
+                                .put("items", property("string").put("enum", new JSONArray(EventExecutionScope.CAPABILITIES.stream().sorted().toList()))))
+                        .put("packages", property("array").put("maxItems", EventExecutionScope.MAX_PACKAGES).put("items", string(255))));
         JSONObject properties = new JSONObject()
+                .put("requestedScope", scope)
+                .put("reason", property("string").put("enum", new JSONArray(BLOCKED_REASONS.keySet().stream().sorted().toList())))
                 .put("action", property("string").put("enum", new JSONArray(TOOL_ACTIONS.stream().sorted().toList())))
                 .put("id", string(40)).put("source", string(64)).put("matchKey", string(120))
                 .put("cadence", property("string").put("enum", new JSONArray().put("immediate").put("batch").put("silent_buffer")))
@@ -186,6 +242,12 @@ final class ProactiveEvents {
                         + "never later than 30 s after the first event); batch waits batchWindowMs from the first event or quietWindowMs of silence, whichever "
                         + "comes first; silent_buffer only collects events for the next turn's context. doNotDisturb {start,end,timeZone} defers wakes to the "
                         + "window's end. Bindings you create are proposals: each wake asks the user before a turn runs, unless the user preauthorizes the binding. "
+                        + "A new or changed cron binding shows the user an approval card at once; only the user can answer it, and any change you make withdraws an "
+                        + "earlier approval. Its wakes are read-only. If the task needs more, name the least it needs in requestedScope: capabilities background_apps "
+                        + "(open only the listed packages on a background screen and look at them) and web_lookup (free weather refresh and city search). "
+                        + "Nothing else can be approved for a schedule: no lookup that uses credits, no taps, typing, orders, payments, messages or commands. "
+                        + "report_blocked: in a wake turn that cannot finish without the user, such as an app showing its sign-in page, say so with reason "
+                        + "and a short note instead of answering as if it were done. "
                         + "instructions are your own note for future wakes. unsubscribe: delete your binding by id. read_buffer (optional limit, clear) and "
                         + "clear_buffer (optional eventIds) manage buffered events. emit: publish a thread event (topic, payload, optional dedupeKey) to other "
                         + "conversations that subscribed to source thread; it never wakes this conversation; 30 per hour. wait: wake this conversation once on "
@@ -200,7 +262,8 @@ final class ProactiveEvents {
 
     private static final Map<String, Set<String>> TOOL_FIELDS = Map.of(
             "list", Set.of(),
-            "subscribe", Set.of("id", "source", "matchKey", "cadence", "debounceMs", "batchWindowMs", "quietWindowMs", "doNotDisturb", "cron", "label", "instructions", "enabled"),
+            "subscribe", Set.of("id", "source", "matchKey", "cadence", "debounceMs", "batchWindowMs", "quietWindowMs", "doNotDisturb", "cron", "label", "instructions", "enabled", "requestedScope"),
+            "report_blocked", Set.of("reason", "note"),
             "unsubscribe", Set.of("id"),
             "read_buffer", Set.of("limit", "clear"),
             "clear_buffer", Set.of("eventIds"),
@@ -226,11 +289,24 @@ final class ProactiveEvents {
             case "list":
                 return new JSONObject().put("bindings", bus.listBindings(caller, null)).put("proposals", bus.proposals(caller))
                         .put("buffered", bus.bufferedCount(threadId));
-            case "subscribe":
-                return new JSONObject().put("binding", bus.setBinding(caller, new JSONObject(args.toString())))
-                        .put("note", "Agent bindings are proposals: the user confirms each wake unless they preauthorize this binding.");
-            case "unsubscribe":
-                return bus.deleteBinding(caller, args.optString("id"));
+            case "subscribe": {
+                JSONObject binding = bus.setBinding(caller, new JSONObject(args.toString()));
+                settleJobs(clock.getAsLong());
+                return new JSONObject().put("binding", binding).put("note", binding.optBoolean("grantPending")
+                        ? "The user now sees an approval card for this schedule. Until they allow it, each run asks first."
+                        : "Agent bindings are proposals: the user confirms each wake unless they preauthorize this binding.");
+            }
+            case "unsubscribe": {
+                JSONObject deleted = bus.deleteBinding(caller, args.optString("id"));
+                settleJobs(clock.getAsLong());
+                return deleted;
+            }
+            case "report_blocked": {
+                EventOutcome.Obstacle obstacle = BLOCKED_REASONS.get(args.optString("reason"));
+                if (obstacle == null) throw new IllegalArgumentException("EVENT_FIELD_INVALID");
+                EventTurn.report(threadId, obstacle, ProactiveEventBus.line(args.optString("note"), 300));
+                return new JSONObject().put("reported", args.getString("reason"));
+            }
             case "read_buffer":
                 return bus.readBuffer(caller, threadId, args.optInt("limit", 20), args.optBoolean("clear"));
             case "clear_buffer":
@@ -250,40 +326,62 @@ final class ProactiveEvents {
             Map.entry("status", Set.of()),
             Map.entry("list", Set.of("threadId")),
             Map.entry("set", Set.of("id", "threadId", "source", "matchKey", "cadence", "debounceMs", "batchWindowMs", "quietWindowMs",
-                    "doNotDisturb", "cron", "label", "instructions", "enabled", "authorization", "permissionMode", "expectedRevision",
+                    "doNotDisturb", "cron", "label", "instructions", "enabled", "authorization", "permissionMode", "expectedRevision", "expectedDecision", "requestedScope",
                     "allowSenders", "allowPatterns", "denySenders", "denyPatterns")),
             Map.entry("delete", Set.of("id")),
-            Map.entry("authorize", Set.of("id", "authorization", "permissionMode", "expectedRevision")),
+            Map.entry("authorize", Set.of("id", "authorization", "permissionMode", "expectedRevision", "expectedDecision")),
             Map.entry("publish", Set.of("source", "matchKey", "dedupeKey", "payload")),
             Map.entry("buffer", Set.of("threadId", "limit", "clear")),
             Map.entry("clearBuffer", Set.of("threadId", "eventIds")),
             Map.entry("proposals", Set.of()),
-            Map.entry("confirm", Set.of("taskId", "permissionMode")),
+            Map.entry("confirm", Set.of("taskId", "permissionMode", "expectedRevision", "always")),
+            Map.entry("acknowledge", Set.of("taskId")),
             Map.entry("decline", Set.of("taskId")),
             Map.entry("snooze", Set.of("taskId", "snoozeUntil", "delayMinutes")),
             Map.entry("log", Set.of("limit", "payloads")),
             Map.entry("purge", Set.of("threadId")));
 
+    /** Verifies and consumes a voucher only the Assistant's own UI can mint. */
+    interface VoucherCheck { boolean consume(String key, String threadId, String turnId, String decision, String voucher); }
+
+    /**
+     * A request from outside this process. Reading, switching off and declining need no more than the
+     * caller's trust; anything that lets a turn do more needs the one-time voucher the Assistant mints when
+     * the user taps it on the unlocked device, bound to these exact arguments. An agent, a shell or a
+     * script that says the user agreed has none. Only the bus knows what a write changes, so it decides
+     * whether the yes was needed; the proof is checked before, outside its lock.
+     */
+    JSONObject request(JSONObject input, VoucherCheck vouchers) throws Exception {
+        JSONObject args = new JSONObject(input.toString());
+        args.remove("op");
+        String voucher = String.valueOf(args.remove("uiVoucher")), action = String.valueOf(args.remove("action"));
+        boolean consents = SensitiveActionConfirmation.eventGrant(action, args)
+                && vouchers.consume(SensitiveActionConfirmation.eventGrantKey(args), "", "", SensitiveActionConfirmation.eventGrantDecision(action, args), voucher);
+        return control(args.put("action", action), ProactiveEventBus.Caller.user(consents));
+    }
+
+    /** The user's surface inside this process: it runs because the user switched something on. */
+    JSONObject control(JSONObject input) throws Exception { return control(input, ProactiveEventBus.Caller.user()); }
+
     /**
      * The user's surface (GUI, CLI through `content call`, root socket). NativeBridge checks the
      * socket UID and the open-access provider checks caller trust and Android user before forwarding.
      */
-    JSONObject control(JSONObject input) throws Exception {
+    private JSONObject control(JSONObject input, ProactiveEventBus.Caller user) throws Exception {
         // Do not hold the event timer / proposal monitor across a Memory read.
         if ("shadow".equals(input.optString("action"))) {
             only(input, Set.of(), "op", "action");
             if (shadow == null) throw new IOException("MEMORY_UNAVAILABLE");
             return shadow.inspect();
         }
-        return controlBus(input);
+        return controlBus(input, user);
     }
 
-    private synchronized JSONObject controlBus(JSONObject input) throws Exception {
+    private synchronized JSONObject controlBus(JSONObject input, ProactiveEventBus.Caller user) throws Exception {
         String action = input.optString("action");
         Set<String> fields = CONTROL_FIELDS.get(action);
         if (fields == null) throw new IllegalArgumentException("EVENT_ACTION_INVALID");
         only(input, fields, "op", "action");
-        ProactiveEventBus.Caller user = ProactiveEventBus.Caller.user();
         long now = clock.getAsLong();
         switch (action) {
             case "status": return bus.status().put("firstPartySources", ProactiveEventSources.describe());
@@ -291,26 +389,39 @@ final class ProactiveEvents {
             case "set": {
                 JSONObject spec = new JSONObject(input.toString());
                 spec.remove("op"); spec.remove("action");
-                return new JSONObject().put("binding", bus.setBinding(user, spec));
+                JSONObject binding = bus.setBinding(user, spec);
+                settleJobs(now);
+                return new JSONObject().put("binding", binding);
             }
-            case "delete": return bus.deleteBinding(user, input.optString("id"));
-            case "authorize":
-                return new JSONObject().put("binding", bus.authorize(input.optString("id"), input.optString("authorization"),
-                        input.optString("permissionMode"), input.optLong("expectedRevision")));
+            case "delete": {
+                JSONObject deleted = bus.deleteBinding(user, input.optString("id"));
+                settleJobs(now);
+                return deleted;
+            }
+            case "authorize": {
+                JSONObject binding = bus.authorize(user, input.optString("id"), input.optString("authorization"), input.optString("permissionMode"),
+                        input.optLong("expectedRevision"), input.has("expectedDecision") ? input.getLong("expectedDecision") : null);
+                settleJobs(now);
+                return new JSONObject().put("binding", binding);
+            }
             case "publish":
                 return bus.publish(ProactiveEventBus.Producer.system(), input.optString("source"), input.optString("matchKey"),
                         input.optString("dedupeKey"), input.opt("payload"));
             case "buffer": return bus.readBuffer(user, input.optString("threadId"), input.optInt("limit", 50), input.optBoolean("clear"));
             case "clearBuffer": return bus.clearBuffer(user, input.optString("threadId"), input.optJSONArray("eventIds"));
-            case "proposals": return new JSONObject().put("proposals", bus.proposals(user));
+            // Everything that waits for the user: due wakes, new schedules, and runs that stopped because they need them.
+            case "proposals":
+                return new JSONObject().put("proposals", bus.proposals(user)).put("grants", bus.pendingGrants()).put("blocked", bus.blockedRuns());
+            case "acknowledge": return new JSONObject().put("taskId", bus.acknowledge(input.optString("taskId")).getString("taskId")).put("state", "acknowledged");
             case "confirm": {
-                JSONObject wake = bus.confirm(input.optString("taskId"), input.optString("permissionMode"));
-                jobs.confirmed(wake, now);
+                JSONObject wake = bus.confirm(user, input.optString("taskId"), input.optString("permissionMode"),
+                        input.optLong("expectedRevision"), input.optBoolean("always"));
+                settleJobs(now);
                 return new JSONObject().put("taskId", wake.getString("taskId")).put("state", "queued").put("permissionMode", wake.getString("permissionMode"));
             }
             case "decline": {
                 JSONObject wake = bus.decline(input.optString("taskId"));
-                jobs.declined(wake, now);
+                settleJobs(now);
                 return new JSONObject().put("taskId", wake.getString("taskId")).put("state", "declined");
             }
             case "snooze": {

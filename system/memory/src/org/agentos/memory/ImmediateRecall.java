@@ -258,7 +258,7 @@ final class ImmediateRecall {
     }
 
     private boolean chatCitationsEnabled() {
-        return store.prefs.getBoolean("queryEnabled", false) && store.prefs.getBoolean("agentProfile", true);
+        return store.granted("queryEnabled") && store.granted("agentProfile");
     }
 
     // The tool already read the current row under the MemoryStore lock. Search
@@ -353,7 +353,7 @@ final class ImmediateRecall {
         long started = SystemClock.elapsedRealtime();
         String prompt = request.text();
         boolean useMemory = !request.skipMemory();
-        boolean history = useMemory && store.prefs.getBoolean("queryEnabled", false);
+        boolean history = useMemory && store.granted("queryEnabled");
         boolean profile = useMemory && chatCitationsEnabled();
         boolean shared = useMemory && store.explicit.shared();
         JSONObject board = history ? store.agentBoardView() : new JSONObject();

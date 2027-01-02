@@ -445,14 +445,14 @@ internal object RuntimeManager {
         acquireAcp(runtimeId)
     } catch (error: IOException) {
         val failure = RuntimeStartFailure.fromCode(error.message) ?: throw error
-        finish(directory, request, "failed", failure.message)
+        CodexAppServer.finishTask(directory, request, "failed", failure.message)
         null
     }
 
     private fun runIn(directory: File, request: JSONObject, threadId: String, runtimeId: String, runtime: AcpAgentRuntime) {
         var remoteSessionId = registry.threadRemoteSessionId(threadId)
         val turnId = UUID.randomUUID().toString()
-        val mode = AcpPrompt.permissionMode(request)
+        val mode = ProactiveEventJobs.turnPermission(request)
         val prompt = try {
             AcpPrompt.compose(TaskBroker.ROOT, directory, threadId, request, runtime.capabilities.imageAttachments)
         } catch (e: IOException) {
@@ -460,7 +460,7 @@ internal object RuntimeManager {
                 AcpPrompt.IMAGE_ERROR, AcpPrompt.FILE_ERROR, AcpPrompt.SIZE_ERROR -> e.message!!
                 else -> "Attachment unavailable. Remove it or select it again before sending."
             }
-            finish(directory, request, "failed", message)
+            CodexAppServer.finishTask(directory, request, "failed", message)
             return
         }
         if (CodexAppServer.cancelledBeforeTurn(directory, request)) return
@@ -475,7 +475,7 @@ internal object RuntimeManager {
             val message = if (error.message == "SESSION_LOAD_UNSUPPORTED")
                 "This runtime cannot restore a saved conversation. Start a new chat."
             else "The runtime could not resume this conversation. Retry or start a new chat."
-            finish(directory, request, "failed", message)
+            CodexAppServer.finishTask(directory, request, "failed", message)
             return
         }
         remoteSessionId = attachment.session
@@ -488,6 +488,7 @@ internal object RuntimeManager {
             val active = ActiveAcpTurn(directory, runtimeId, threadId, remoteSessionId, turnId)
             active.bind(request, runtime.runtimeVersion)
             activeAcpTurn = active
+            EventTurn.bind(request, threadId, turnId)
             // A removal submitted since then stops the turn it finds ([stopAcpTurn]); one from before finds none.
             requireAvailableAcpThread(threadId)
             NativeBridge.imagesSubmitted(threadId, turnId, prompt.pictures)
@@ -496,23 +497,19 @@ internal object RuntimeManager {
                 runtime.runPrompt(threadId, remoteSessionId, turnId, prompt, mode)
             } catch (failure: IOException) {
                 if (failure.cause !is java.util.concurrent.TimeoutException) throw failure
-                finish(directory, request, "failed", "Execution timed out. Check the results of any actions.")
+                CodexAppServer.finishTask(directory, request, "failed", "Execution timed out. Check the results of any actions.")
                 return
             }
             TaskBroker.write(File(directory, "result.txt"), reply.text)
-            finish(directory, request, reply.outcome.task, reply.outcome.message)
+            val verdict = EventTurn.settle(request, reply.outcome.task, reply.outcome.message)
+            CodexAppServer.finishTask(directory, request, verdict.state(), verdict.message())
         } finally {
             activeAcpTurn = null
+            EventTurn.end()
             releaseAttachment(runtime, mcpBridge, attachment.binding)
             PhoneNativeTools.actionTurnEnded(threadId, turnId)
             PhoneGestures.endTurn(threadId, turnId)
         }
-    }
-
-    private fun finish(directory: File, request: JSONObject, state: String, message: String) {
-        TaskBroker.state(directory, request, state, message)
-        CodexAppServer.writePanelCompletion(directory, request, state)
-        TaskBroker.finish(directory, state)
     }
 
     /** Stops the turn [thread] is running, if any. Fails while that one has yet to reach its runtime; it can be stopped a moment later. */

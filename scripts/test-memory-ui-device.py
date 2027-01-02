@@ -64,10 +64,10 @@ if args.phase=='prepare':
  for key,value in [('enabled_accessibility_services',b['accessibility']),('accessibility_enabled',b['accessibilityEnabled'])]:
   if value=='null':sh('settings','delete','secure',key)
   else:sh('settings','put','secure',key,value)
- sh('am','start','-n','org.agentos.memory/.MemoryActivity');print('Upgrade, store tests and three real automatic captures passed; analysis stayed off.',flush=True)
+ sh('am','start','-n','org.agentos.memory/.MemoryActivity','--es','page','memory');print('Upgrade, store tests and three real automatic captures passed; analysis stayed off.',flush=True)
 elif args.phase=='ui':
  # Keep this phase free of model dispatch or acceptance of Agent suggestions.
- expected=call('status')['count'];before=call('status')['analysisBatchAttempts'];sh('am','start','-n','org.agentos.memory/.MemoryActivity');time.sleep(1)
+ expected=call('status')['count'];before=call('status')['analysisBatchAttempts'];sh('am','start','-n','org.agentos.memory/.MemoryActivity','--es','page','memory');time.sleep(1)
  if '让看过的信息，随时找得到' not in texts():tap('记忆')
  assert '让看过的信息，随时找得到' in texts();shot('memory-home')
  tap('下周产品评审准备');assert '纠正内容' in texts();shot('memory-detail')

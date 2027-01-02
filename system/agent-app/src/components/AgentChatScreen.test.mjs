@@ -4,6 +4,7 @@ import React, {act, createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {installHeadlessDocument} from '../testing/headlessDocument.mjs';
 import {replaceModules} from '../testing/replaceModules.mjs';
+import {createFixtureEventBus} from '../model/proactiveEventsFixture.ts';
 
 const document = installHeadlessDocument();
 /**
@@ -11,15 +12,17 @@ const document = installHeadlessDocument();
  * its label; every state Taku Bot was drawn in; the latest style of each animated view with a test ID. Animations end
  * at once, unless [held] collects their ends. [back] has the listeners for the system's Back, the latest last.
  */
-const runtime = {React, renders: new Map(), pressables: new Map(), bot: [], animated: new Map(), held: null, back: [], routes: [], native: null};
+const runtime = {React, renders: new Map(), pressables: new Map(), bot: [], animated: new Map(), held: null, back: [], routes: [], native: null, cuts: new Map()};
 globalThis[Symbol.for('taku.agent-chat-screen.test')] = runtime;
 const mock = source => `data:text/javascript,${encodeURIComponent(`const runtime = globalThis[Symbol.for('taku.agent-chat-screen.test')], {React} = runtime;
 const box = ({children, testID}) => React.createElement('div', {'data-testid': testID}, typeof children === 'function' ? children({pressed: false}) : children);
+/** Every text that is cut after some lines, and after how many; absent when it shows in full. */
+const text = props => { runtime.cuts.set([props.children].flat().join(''), props.numberOfLines); return box(props); };
 const none = () => null, subscription = () => ({remove() {}});
 ${source}`)}`;
 await replaceModules(import.meta.url, [
   ['react-native', mock(`
-    export const View = box, Text = box, ScrollView = box, KeyboardAvoidingView = box, Modal = box;
+    export const View = box, Text = text, ScrollView = box, KeyboardAvoidingView = box, Modal = box;
     export const Image = none, ActivityIndicator = none;
     export const TextInput = ({testID, editable}) => React.createElement('textarea', {'data-testid': testID, readOnly: editable === false});
     export const Pressable = props => {
@@ -61,7 +64,10 @@ await replaceModules(import.meta.url, [
   ['expo', mock(`
     const call = async (action, params) => { if (!runtime.native) throw new Error('offline'); return JSON.stringify({ok: true, result: await runtime.native(action, JSON.parse(params))}); };
     const native = new Proxy({call, addListener: subscription}, {get: (module, name) => module[name] ?? none});
-    export const requireNativeView = () => none, requireOptionalNativeModule = name => name === 'TakuAgent' ? native : null;
+    // The open call a test sets (runtime.voice), or none.
+    const calls = () => JSON.stringify({liveTalk: runtime.voice ?? null});
+    const voice = {liveState: async () => calls(), pendingHandoff: () => null, liveAction: async () => JSON.stringify({ok: true, result: JSON.parse(calls())}), addListener: subscription};
+    export const requireNativeView = () => none, requireOptionalNativeModule = name => name === 'TakuAgent' ? native : name === 'TakuVoice' ? voice : null;
   `)],
   // As Expo Router: the imperative router keeps its identity while the screen is mounted.
   ['expo-router', mock("const router = {push: route => { runtime.routes.push(route); }}; export const useRouter = () => router, useFocusEffect = none;")],
@@ -73,6 +79,8 @@ await replaceModules(import.meta.url, [
 ]);
 const {createRoot} = await import('react-dom/client');
 const {AgentChatScreen} = await import('./AgentChatScreen.tsx');
+const {StyleSheet} = await import('react-native');
+const {chatColors} = await import('../chat/chatTheme.ts');
 
 const nothing = () => {};
 const task = (id, title) => ({id, title, preview: '', updatedAt: 1, lastUserText: '', lastReplyText: '', activityAt: 1, unread: false, working: false});
@@ -397,4 +405,159 @@ test('a page left during its first send shows no Live Talk and takes no text', (
   assert.deepEqual(composerActions({busy: true, sending: true, acceptsNext: false}), ['message-input']);
   assert.match(inputOf({busy: true, sending: true, acceptsNext: false}), /readonly/i);
   assert.doesNotMatch(inputOf({busy: true, sending: true, acceptsNext: true}), /readonly/i);
+});
+
+const mainId = '11111111-1111-4111-8111-111111111111', otherId = '22222222-2222-4222-8222-222222222222';
+const lunch = {threadId: mainId, cron: {expr: '30 11 * * 1-5', timeZone: 'Asia/Shanghai'}, label: 'Lunch', instructions: 'Find lunch nearby.',
+  requestedScope: {capabilities: ['background_apps'], packages: ['com.example.food']}};
+/** TAKU's chat over a sample event bus holding what [seed] makes, with an open call when [voice]. */
+async function mountOverBus(t, seed, voice) {
+  const bus = createFixtureEventBus({preset: 'empty'}), sent = [], ids = seed(bus);
+  runtime.voice = voice ? {sessionId: 'call', sequence: 1, generation: 1, threadId: mainId, lifecycle: 'active', provider: 'openai', muted: false, capturing: true,
+    speech: false, playback: {state: 'stopped', responseId: null}, input: null, output: null, levels: [], task: null, error: null} : null;
+  runtime.native = async (action, {operation, args}) => {
+    if (action !== 'events') throw new Error('offline');
+    if (!['status', 'proposals', 'log'].includes(operation)) sent.push([operation, args]);
+    return bus.call(operation, args);
+  };
+  t.after(() => { runtime.native = null; runtime.voice = null; });
+  const conversation = {...main, id: mainId};
+  let props = {session: {...emptyMain, id: mainId}, draftSessionId: mainId, primaryThreadId: mainId, threads: [conversation, {...trip, id: otherId}]};
+  const screen = await mount(t, props);
+  // A background read waits up to CHECK_MS (gatewayLoad) for the page's own first calls.
+  const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 80)); });
+  await settle();
+  /** What the last render drew: a pressable that left the screen is not in it. */
+  const shown = async prefix => { runtime.pressables.clear(); await screen.render({...props, historyError: String(Math.random())}); return [...runtime.pressables.keys()].filter(name => name?.startsWith(prefix)); };
+  /** Opens the Task's own page. */
+  const openTask = () => { props = {...props, session: {...emptyMain, id: otherId, title: trip.title}, draftSessionId: otherId, isMainChat: false}; return screen.render(props); };
+  return {...screen, props, bus, sent, ids, settle, shown, openTask};
+}
+
+test('a schedule made in the conversation asks for its grant there, and the answer names that schedule only', async t => {
+  const {press, sent, ids: [first, second], settle, shown} = await mountOverBus(t, bus => [bus.schedule(lunch), bus.schedule({...lunch, label: 'Dinner'})]);
+  assert.deepEqual(await shown('proposal-allow-'), [`proposal-allow-${first}@1`, `proposal-allow-${second}@1`]);
+  assert.deepEqual(await shown('proposal-confirm-'), [], 'no run is due, so none can be allowed once');
+  await press(`proposal-allow-${second}@1`);
+  await settle();
+  assert.deepEqual(sent, [['authorize', {id: second, authorization: 'preauthorized', expectedRevision: 1, expectedDecision: 0}]]);
+  assert.deepEqual(await shown('proposal-allow-'), [`proposal-allow-${first}@1`]);
+});
+
+test('a due run can be allowed once without allowing its schedule', async t => {
+  const {press, bus, sent, ids: [schedule, run], settle} = await mountOverBus(t, bus => { const id = bus.schedule(lunch); return [id, bus.propose(id, [])]; });
+  await press(`proposal-confirm-${run}`);
+  await settle();
+  assert.deepEqual(sent, [['confirm', {taskId: run, expectedRevision: 1}]]);
+  assert.equal((await bus.repository.bindings()).value.find(binding => binding.id === schedule).authorization, 'proposal');
+});
+
+test('a run that stopped for the user stays in the chat with its way to be allowed again', async t => {
+  const {press, sent, ids: [schedule, run], settle, shown} = await mountOverBus(t, bus => { const id = bus.schedule(lunch);
+    return [id, bus.block(id, {code: 'EVENT_NEEDS_PERMISSION', detail: 'Example Food', message: 'This scheduled task is not allowed to do what it needs. Example Food'})]; });
+  assert.deepEqual(await shown(`proposal-allow-${run}`), [`proposal-allow-${run}`]);
+  assert.deepEqual(await shown(`proposal-manage-${run}`), [`proposal-manage-${run}`]);
+  await press(`proposal-clear-${run}`);
+  await settle();
+  assert.deepEqual(sent, [['acknowledge', {taskId: run}]]);
+  assert.deepEqual(await shown(`proposal-allow-${run}`), []);
+  assert.deepEqual(await shown(`proposal-allow-${schedule}`), [], 'the schedule got its answer when the run was let go');
+});
+
+for (const [code, cards] of [['EVENT_NEEDS_PERMISSION', ['allow', 'manage', 'clear', 'view']], ['EVENT_NEEDS_SIGN_IN', ['view', 'manage', 'clear']]])
+  test(`a run stopped by ${code} leads with ${cards[0]}`, async t => {
+    const {ids: run, shown} = await mountOverBus(t, bus => bus.block(bus.schedule({...lunch, threadId: otherId}), {code, detail: '', message: ''}));
+    const actions = (await shown('proposal-')).filter(name => !name.startsWith('proposal-source-'));
+    assert.deepEqual(actions, cards.map(name => `proposal-${name}-${run}`));
+    const filled = name => StyleSheet.flatten(runtime.pressables.get(name).style({pressed: false})).backgroundColor === chatColors.pill;
+    assert.deepEqual(actions.filter(filled), [actions[0]], 'the one filled action');
+  });
+
+test('an open call keeps what waits for the user, fullscreen and floating, one at a time', async t => {
+  const {press, sent, ids: [first, second, third], settle, shown, openTask} = await mountOverBus(t,
+    bus => [bus.schedule(lunch), bus.schedule({...lunch, threadId: otherId, label: 'Dinner'}), bus.schedule({...lunch, label: 'Snack'})], true);
+  const title = () => runtime.pressables.get('live-event-allow')?.accessibilityLabel;
+  assert.deepEqual(await shown('live-'), ['live-call-menu', 'live-call-minimize', 'live-event-next', 'live-event-decline', 'live-event-allow',
+    'live-talk-video', 'live-talk-mic', 'live-talk-close'], 'the question sits above the call’s own controls');
+  assert.match(title(), /Lunch$/);
+  await press('live-event-next');
+  await settle();
+  assert.match(title(), /Dinner$/, 'a call carries every conversation’s questions');
+  await press('live-call-minimize');
+  await settle();
+  assert.deepEqual(await shown('proposal-allow-'), [first, second, third].map(id => `proposal-allow-${id}@1`));
+  assert.deepEqual(await shown('live-event-'), [], 'the floating call repeats no card of the page under it');
+  await press('Expand Live Talk');
+  await settle();
+  assert.deepEqual(await shown('live-event-'), ['live-event-next', 'live-event-decline', 'live-event-allow']);
+  assert.match(title(), /Dinner$/, 'fullscreen again, the call is on the card the user left');
+  await press('live-call-minimize');
+  await openTask();
+  await settle();
+  assert.deepEqual(await shown('proposal-allow-'), [`proposal-allow-${second}@1`]);
+  assert.deepEqual((await shown('live-event-')).sort(), ['live-event-allow', 'live-event-decline', 'live-event-next'], 'over another page the floating call carries what that page does not show');
+  assert.match(title(), /Lunch$/);
+  await press('live-event-allow');
+  await settle();
+  assert.deepEqual(sent, [['authorize', {id: first, authorization: 'preauthorized', expectedRevision: 1, expectedDecision: 0}]]);
+  assert.deepEqual(await shown('live-event-next'), [], 'the last one needs no count');
+  assert.match(title(), /Snack$/);
+  await press('live-event-decline');
+  await settle();
+  assert.deepEqual(sent[1], ['authorize', {id: third, authorization: 'proposal', expectedRevision: 1, expectedDecision: 0}]);
+  assert.deepEqual(await shown('live-event-'), []);
+  assert.deepEqual(await shown('proposal-allow-'), [`proposal-allow-${second}@1`], 'the page keeps its own');
+});
+
+test('a schedule whose run is due asks once, and its yes allows the schedule and that run together', async t => {
+  const {press, bus, sent, ids: [schedule, run], settle, shown} = await mountOverBus(t, bus => { const id = bus.schedule(lunch); return [id, bus.propose(id, [])]; });
+  assert.deepEqual(await shown('proposal-allow-'), [`proposal-allow-${run}`], 'one card, the one that is due');
+  await press(`proposal-allow-${run}`);
+  await settle();
+  assert.deepEqual(sent, [['confirm', {taskId: run, expectedRevision: 1, always: true}]]);
+  assert.equal((await bus.repository.bindings()).value.find(binding => binding.id === schedule).authorization, 'preauthorized');
+  assert.deepEqual(await shown('proposal-allow-'), []);
+});
+
+test('a schedule made during a call asks as soon as the tool that made it ends, not at the next poll', async t => {
+  const {render, props, bus, settle, shown} = await mountOverBus(t, () => [], true);
+  const events = status => ({...props.session, running: true, blocks: [{id: 'reply', turnId: 'turn', role: 'assistant', text: '', parts: [], attachments: [], status: 'running', active: true,
+    activity: [{id: 'turn/call', type: 'dynamicToolCall', titleKey: 'manageEvents', name: '', text: '', status}]}]});
+  await render({...props, session: events('running')});
+  await settle();
+  const id = bus.schedule(lunch);
+  await settle();
+  assert.deepEqual(await shown('live-event-allow'), [], 'nothing polled in between');
+  runtime.pressables.clear();
+  await render({...props, session: events('completed')});
+  await settle();
+  assert.match(runtime.pressables.get('live-event-allow')?.accessibilityLabel, /Lunch$/);
+  assert.ok(runtime.pressables.has(`proposal-allow-${id}@1`));
+});
+
+test('the card shows all of what a schedule may do, however many apps it names', async t => {
+  const packages = ['com.example.food.delivery', 'com.example.groceries', 'com.example.restaurant.booking', 'com.example.maps'];
+  runtime.cuts.clear();
+  await mountOverBus(t, bus => [bus.schedule({...lunch, requestedScope: {capabilities: ['background_apps', 'web_lookup'], packages}})]);
+  const terms = [...runtime.cuts.keys()].find(line => line.includes(packages[0]));
+  for (const part of ['11:30', 'Asia/Shanghai', ...packages, 'weather']) assert.ok(terms.includes(part), part);
+  assert.equal(runtime.cuts.get(terms), undefined, 'never cut to a number of lines');
+});
+
+const lastStep = 'Never place an order without asking me.';
+const longLunch = {...lunch, instructions: `${'Open the delivery app, look at the order and note its status. '.repeat(15)}${lastStep}`};
+for (const [name, seed, allow] of [
+  ['a new schedule', bus => [bus.schedule(longLunch)], ([id]) => `proposal-allow-${id}@1`],
+  ['a batch of due times', bus => { const id = bus.schedule(longLunch); return [id, bus.propose(id, ['evt_gone_1', 'evt_gone_2'])]; }, ([, run]) => `proposal-allow-${run}`],
+]) test(`${name} is answered with its whole instructions on screen, in the chat and over a call`, async t => {
+  const whole = () => [...runtime.cuts].filter(([text]) => text.endsWith(lastStep));
+  const {press, ids, settle, shown} = await mountOverBus(t, seed, true);
+  runtime.cuts.clear();
+  assert.deepEqual(await shown('live-event-allow'), ['live-event-allow']);
+  assert.deepEqual(whole(), [[longLunch.instructions, undefined]], 'over the call');
+  await press('live-call-minimize');
+  await settle();
+  runtime.cuts.clear();
+  assert.deepEqual(await shown('proposal-allow-'), [allow(ids)]);
+  assert.deepEqual(whole(), [[longLunch.instructions, undefined]], 'in the chat');
 });

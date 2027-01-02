@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {projectSession, projectThreads, projectWorkspaces, failedTaskDraft, itemStatus, continuedSessionRoot, dismissedSessionRoot, sentImageId} from './session.ts';
+import {finishedEventCalls, projectSession, projectThreads, projectWorkspaces, failedTaskDraft, itemStatus, continuedSessionRoot, dismissedSessionRoot, sentImageId} from './session.ts';
 import {retainSessionBlocks} from './sessionStream.ts';
 import {block, mainReply, replyItems, request} from './mainReplyFixtures.mjs';
 
@@ -46,11 +46,13 @@ test('BUG-0033: release_apps and its sibling phone tools never show a raw name o
       contentItems: [{type: 'inputText', text: '{"error":"APP_NOT_HELD","message":"Hold it first: request_apps, then open_app."}'}]},
     {id: 'c5', type: 'dynamicToolCall', namespace: 'taku_phone', tool: 'tap', status: 'completed', contentItems: [{type: 'inputText', text: 'Tapped at 10,20'}]},
     {id: 'c6', type: 'dynamicToolCall', tool: 'taku_phone__future_tool', status: 'completed'},
+    {id: 'c7', type: 'dynamicToolCall', namespace: 'taku_phone', tool: 'events', status: 'completed'},
     {id: 'a', type: 'agentMessage', phase: 'final_answer', text: 'Done.'},
   ]}]}, native: {}, historyComplete: true});
   const activity = result.blocks[1].activity;
-  assert.deepEqual(activity.map(a => a.titleKey), ['releaseApps', 'releaseApps', 'releaseApps', 'releaseApps', 'screenStatus', 'openApp', 'tap', 'phoneTool']);
-  assert.deepEqual(activity.map(a => a.name), ['', '', '', '', '', '', '', '']);
+  assert.deepEqual(activity.map(a => a.titleKey), ['releaseApps', 'releaseApps', 'releaseApps', 'releaseApps', 'screenStatus', 'openApp', 'tap', 'phoneTool', 'manageEvents']);
+  assert.equal(finishedEventCalls(result.blocks), 1);
+  assert.deepEqual(activity.map(a => a.name), ['', '', '', '', '', '', '', '', '']);
   for (const a of activity) assert.equal(/[{}]|"released"|packages/.test(a.text), false, `${a.id}: ${a.text}`);
   assert.equal(activity[5].text, 'Hold it first: request_apps, then open_app.');
   assert.equal(activity[6].text, 'Tapped at 10,20');

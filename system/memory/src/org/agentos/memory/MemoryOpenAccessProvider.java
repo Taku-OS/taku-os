@@ -10,6 +10,7 @@ import android.os.Process;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
+import org.agentos.notebook.LibraryAccess;
 import org.json.JSONObject;
 
 /**
@@ -21,7 +22,7 @@ import org.json.JSONObject;
  * (`content://org.agentos.assistant.permissions`) and may never modify global Memory settings.
  */
 public final class MemoryOpenAccessProvider extends ContentProvider {
- private static final Set<String> METHODS=new HashSet<>(Arrays.asList("status","search","get","board","profile","agenda","nudges","configure","maintain","clearDerived","deleteBoardItem","deleteProfileItem","update","forget"));
+ private static final Set<String> METHODS=new HashSet<>(Arrays.asList("status","search","get","board","profile","agenda","nudges","maintain","clearDerived","deleteBoardItem","deleteProfileItem","update","forget"));
  private static final Uri PERMISSION_GATE=Uri.parse("content://org.agentos.assistant.permissions");
  public boolean onCreate(){return true;}
 
@@ -52,7 +53,7 @@ public final class MemoryOpenAccessProvider extends ContentProvider {
   boolean trusted=isTrustedCaller(callerUid);
   boolean personal=method.startsWith("decisions/");
   if(personal&&!trusted)return denied("PERMISSION_DENIED","Trusted decision controls only");
-  boolean library="librarySearch".equals(method)||"libraryWrite".equals(method);
+  boolean library="librarySearch".equals(method)||"libraryWrite".equals(method)||LibraryControls.METHODS.contains(method);
   if(library&&!trusted)return denied("PERMISSION_DENIED","Trusted personal library callers only");
   boolean invitation="invitationHome".equals(method)||"invitationAction".equals(method)||"invitationStatus".equals(method)||"invitationSource".equals(method)||"invitationCheck".equals(method)||"invitationChanges".equals(method);
   if(invitation&&!trusted)return denied("PERMISSION_DENIED","Trusted Memory settings only");
@@ -70,6 +71,36 @@ public final class MemoryOpenAccessProvider extends ContentProvider {
   long identity=Binder.clearCallingIdentity();
   try{
    JSONObject p=arg==null||arg.isEmpty()?new JSONObject():new JSONObject(arg);
+   if(!LibraryAccess.readable(getContext())){
+    JSONObject allowed=whileLocked(MemoryStore.get(getContext()),method,p);
+    return allowed==null||!trusted&&!"lockStatus".equals(method)?locked():MemoryProvider.answer(allowed);
+   }
+   Bundle result=open(method,p,trusted,personal,library,invitation);
+   return LibraryAccess.readable(getContext())?result:locked();   // Locked while this was being read.
+  }catch(Exception e){if(LibraryAccess.refused(e))return locked();Bundle b=new Bundle();try{b.putString("result",new JSONObject().put("ok",false).put("message",LibraryAccess.reason(e)).toString());}catch(Exception ignored){}return b;}
+  finally{Binder.restoreCallingIdentity(identity);}
+ }
+
+ static Bundle locked(){return denied(LibraryAccess.LOCKED,LibraryAccess.LOCKED);}
+
+ /**
+  * What may still be answered on a locked phone: that it is locked, an empty context so a conversation goes on without
+  * memory, and withdrawing permission. Nothing here opens the library. Null means refused.
+  */
+ static JSONObject whileLocked(MemoryStore store,String method,JSONObject p)throws Exception{
+  switch(method){
+   case "lockStatus":return new JSONObject().put("locked",true);
+   case "context":return new JSONObject().put("state","locked").put("items",new org.json.JSONArray()).put("revokedAt",System.currentTimeMillis()).put("recallMs",0);
+   case "explicitRevokeAll":
+    return store.withdrawEntries().put("revoked","afterUnlock");
+   case "configure":
+    return MemoryStore.switchesOff(p)?store.withdraw(p):null;
+   default:return null;
+  }
+ }
+
+ private Bundle open(String method,JSONObject p,boolean trusted,boolean personal,boolean library,boolean invitation)throws Exception{
+   if("lockStatus".equals(method))return MemoryProvider.answer(new JSONObject().put("locked",false));
    if(personal){
     JSONObject result=MemoryStore.get(getContext()).personal.call(method,p);
     Bundle out=new Bundle();
@@ -77,8 +108,12 @@ public final class MemoryOpenAccessProvider extends ContentProvider {
     return out;
    }
    if(library){
-    PersonalLibrary catalog=new PersonalLibrary(MemoryStore.get(getContext()));
-    JSONObject result="librarySearch".equals(method)?catalog.search(p):catalog.write(p);
+    MemoryStore store=MemoryStore.get(getContext());
+    JSONObject result=switch(method){
+     case "librarySearch" -> new PersonalLibrary(store).search(p);
+     case "libraryWrite" -> new PersonalLibrary(store).write(p);
+     default -> new LibraryControls(store).call(method,p,false);
+    };
     Bundle out=new Bundle();
     out.putString("result",new JSONObject().put("ok",true).put("result",result).toString());
     return out;
@@ -116,17 +151,16 @@ public final class MemoryOpenAccessProvider extends ContentProvider {
    }
    if(MemoryStore.QUERY_METHODS.contains(method)){
     // This exported API must not inherit the app's own-UID exemption after clearCallingIdentity.
-    JSONObject r=MemoryStore.get(getContext()).query(method,p,true,true);
+    JSONObject r=MemoryStore.get(getContext()).query(method,p,true);
     Bundle b=new Bundle();b.putString("result",new JSONObject().put("ok",true).put("result",r).toString());return b;
    }
    if(method.equals("update")){
     JSONObject r=MemoryStore.get(getContext()).updateFromOpenAccess(p);
     Bundle b=new Bundle();b.putString("result",new JSONObject().put("ok",true).put("result",r).toString());return b;
    }
+   if("configure".equals(method))return MemoryProvider.answer(new LibraryControls(MemoryStore.get(getContext())).configure(p));
    if(!METHODS.contains(method))throw new IllegalArgumentException("Unknown memory method: "+method);
    return getContext().getContentResolver().call(Uri.parse("content://org.agentos.memory"),method,p.toString(),null);
-  }catch(Exception e){Bundle b=new Bundle();try{b.putString("result",new JSONObject().put("ok",false).put("message",e.getMessage()==null?e.getClass().getSimpleName():e.getMessage()).toString());}catch(Exception ignored){}return b;}
-  finally{Binder.restoreCallingIdentity(identity);}
  }
 
  private static Bundle denied(String code,String message){

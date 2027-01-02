@@ -170,6 +170,7 @@ public final class NotebookSourceJob extends JobService {
                         + " post. Return only this JSON shape: " + NotebookPostEvidence.SHAPE
                         + "\n" + NotebookPostEvidence.INSTRUCTIONS
                         + "\nScreenshot capture time, for calendar context: " + captured;
+                LibraryAccess.require(this);
                 var result = ai.image(prompt, image);
                 evidence = NotebookPostEvidence.from(NotebookAnalysis.imageResponse(result.getString("text")), platform);
             }

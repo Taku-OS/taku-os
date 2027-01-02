@@ -633,6 +633,79 @@ public final class DedicatedScreensTest {
         check(tasksOf(stuck, "com.s", sd).size() == 1, "B3: a normal launch then lands on the screen");
     }
 
+    /** The user takes the permission back while a call waits, or between its steps. */
+    static void takenBackMidway() throws Exception {
+        // open_app of a single-instance App: taken back after the first launch, and after its main-screen task was closed
+        for (boolean removed : new boolean[] {false, true}) {
+            Rig rig = new Rig();
+            rig.screens.openSettleMs = 50;
+            int main = rig.tasks.open("com.y", 0);
+            rig.request(1, "t", "com.y");
+            int[] launches = {0};
+            rejects("PERMISSION_DENIED", () -> rig.screens.withScreen(session(1), "", DedicatedScreens.Use.OPEN, "com.y",
+                    s -> {
+                        launches[0]++;
+                        return new JSONObject();
+                    },
+                    () -> launches[0] == 0 || removed && tasksOf(rig, "com.y", 0).equals(List.of(main))));
+            check(launches[0] == 1, "no second launch, main-screen task closed: " + removed);
+            check(tasksOf(rig, "com.y", 0).equals(removed ? List.of() : List.of(main)), "the main-screen task stays unless it was closed before");
+        }
+
+        // open_app and release_apps that waited for the step in flight
+        for (boolean open : new boolean[] {true, false}) {
+            Rig rig = new Rig();
+            int display = rig.request(1, "t", "com.x").getInt("displayId"), page = rig.tasks.open("com.x", display);
+            CountDownLatch busy = new CountDownLatch(1), go = new CountDownLatch(1);
+            Thread step = daemon(() -> rig.screens.withScreen(session(1), DedicatedScreens.Use.LOOK, null, s -> {
+                busy.countDown();
+                go.await();
+                return new JSONObject();
+            }));
+            check(busy.await(5, TimeUnit.SECONDS), "a step is in flight");
+            java.util.concurrent.atomic.AtomicBoolean allowed = new java.util.concurrent.atomic.AtomicBoolean(true);
+            boolean[] ran = {false};
+            CompletableFuture<String> refused = new CompletableFuture<>();
+            Thread late = daemon(() -> {
+                try {
+                    if (open) rig.screens.withScreen(session(1), "", DedicatedScreens.Use.OPEN, "com.x", s -> {
+                        ran[0] = true;
+                        return new JSONObject();
+                    }, allowed::get);
+                    else rig.screens.release(session(1), List.of("com.x"), allowed::get);
+                    refused.complete("ran");
+                } catch (IOException denied) {
+                    refused.complete(denied.getMessage());
+                }
+            });
+            while (late.getState() != Thread.State.WAITING) Thread.sleep(1);
+            allowed.set(false);
+            go.countDown();
+            check(refused.get(5, TimeUnit.SECONDS).equals("PERMISSION_DENIED") && !ran[0], "refused once it is its turn, open_app: " + open);
+            step.join(5_000);
+            check(tasksOn(rig, display).equals(List.of(page)) && app(rig, "com.x") != null, "and nothing was closed or given back");
+        }
+
+        // request_apps that waited in line: what it was granted goes straight to the next in line
+        Rig rig = new Rig();
+        rig.request(1, "t", "com.x");
+        CompletableFuture<String> refused = new CompletableFuture<>();
+        daemon(() -> {
+            try {
+                rig.screens.request(session(2), apps("com.x"), "b", "", () -> false);
+                refused.complete("granted");
+            } catch (IOException denied) {
+                refused.complete(denied.getMessage());
+            }
+        });
+        awaitWaiting(rig, "com.x", 1);
+        Call next = new Call(rig, 3, "c", "com.x");
+        awaitWaiting(rig, "com.x", 2);
+        release(rig, 1, "com.x");
+        check(refused.get(5, TimeUnit.SECONDS).equals("PERMISSION_DENIED"), "the queue ended after the permission did");
+        check(next.granted().equals(List.of("com.x")), "and the App is free again");
+    }
+
     static JSONObject release(Rig rig, int session, String... packages) throws Exception {
         return rig.screens.release(session(session), List.of(packages));
     }
@@ -2994,6 +3067,7 @@ public final class DedicatedScreensTest {
         beforeUse();
         topApp();
         takesOverAnyTime();
+        takenBackMidway();
         openLinkStaysOnBackgroundDisplay();
         readLinkRequiresHeldForegroundBrowser();
         releaseApps();

@@ -404,9 +404,9 @@ Completed, failed and cancelled tasks have dismissible terminal notices. Decline
 proposals, and proposals snoozed into the future, have no notice. Each tap addresses its exact
 task via `taku-task:<taskId>`, opening its conversation or task detail.
 
-Use the normal `events/proposals`, `events/snooze {taskId,delayMinutes}`,
-`events/decline {taskId}` and `events/confirm {taskId}` calls on `$D` for proposal lifecycle.
-Confirm and decline refresh the same notification slot through the GUI or open-access calls.
+Use the normal `events/proposals`, `events/snooze {taskId,delayMinutes}` and
+`events/decline {taskId}` calls on `$D` for proposal lifecycle. Only the user confirms one, in Taku.
+Confirm and decline refresh the same notification slot.
 Use `events/snooze` to snooze a proposal. Collapsing a chat card leaves the proposal active. Older broker
 versions do not broadcast snooze/decline/expiry; visible proposals are also reconciled with the
 bus on a non-wakeup minute alarm (Android idle/batching can delay it). Snooze expiry is surfaced

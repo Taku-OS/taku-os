@@ -93,7 +93,7 @@ public final class AppPermissionPolicyTest {
                 "requests/respond", "requests/submit", "requests/cancel",
                 "decisions/status", "decisions/policy", "decisions/list", "decisions/explain", "decisions/action",
                 "decisions/sources", "decisions/calendar", "decisions/references", "decisions/sourcePolicy",
-                "requests/futureMutation", "events/list", "events/proposals", "events/confirm", "events/decline",
+                "requests/futureMutation", "events/list", "events/proposals", "events/confirm", "events/decline", "events/acknowledge",
                 "events/snooze", "events/authorize", "events/set", "events/delete", "events/purge", "events/buffer",
                 "events/clearBuffer", "events/log", "events/status", "events/publish", "events/future", "nativeContentWellbeing"}) {
             check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, scope -> true)),
@@ -202,7 +202,7 @@ public final class AppPermissionPolicyTest {
         check(store.check(catalog.getJSONObject(0), "taku.root").getBoolean("allowed"),
                 "event policy fixture must have a root grant");
         for (String action : new String[]{"status", "list", "set", "delete", "authorize", "publish",
-                "buffer", "clearBuffer", "proposals", "confirm", "decline", "snooze", "log", "purge", "future"}) {
+                "buffer", "clearBuffer", "proposals", "confirm", "decline", "acknowledge", "snooze", "log", "purge", "future"}) {
             String method = "events/" + action;
             check("PERMISSION_DENIED".equals(AgentOpenAccessPolicy.denial(method, false, scope -> {
                 throw new AssertionError("The event trust check must precede scope lookup");

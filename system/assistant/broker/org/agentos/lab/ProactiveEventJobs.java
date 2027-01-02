@@ -5,6 +5,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.Map;
 import org.json.JSONObject;
 
 /**
@@ -21,6 +22,9 @@ final class ProactiveEventJobs {
     static final String QUEUED = "Event wake queued; awaiting execution.";
     static final String PROPOSED = "An event wants to start a turn in this conversation. Confirm or decline it before anything runs.";
     static final String DECLINED = "Event proposal declined. Nothing was run.";
+    static final String EXPIRED = "Event proposal expired without an answer. Nothing was run.";
+    static final String REVOKED = "This scheduled task was changed or switched off. Nothing was run.";
+    static final String STOPPED = "Stopped. Completed actions will not be automatically undone.";
     static final String SNOOZED = "Event proposal snoozed until %s. It will ask again then; nothing runs before you confirm.";
     final File tasks;
     interface Notifier { void dispatch(String taskId) throws Exception; }
@@ -45,9 +49,15 @@ final class ProactiveEventJobs {
         throw new IOException("Could not create a task in the existing queue");
     }
 
-    static String permission(JSONObject wake) throws Exception {
-        String mode = wake.optString("permissionMode", wake.getJSONObject("binding").optString("permissionMode", "readOnly"));
-        return ProactiveEventBus.PERMISSION_MODES.contains(mode) ? mode : "readOnly";
+    /**
+     * The permission mode a task request runs with, for every runtime. An event task has only the bus's
+     * own modes; `full` or anything unknown is a read-only turn. Any other request must name a known mode.
+     */
+    static String turnPermission(JSONObject request) throws IOException {
+        String mode = request.optString("permissionMode", "full");
+        if (EventTurn.isEvent(request)) return EventReach.mode(request);
+        if (!java.util.Set.of("readOnly", "ask", "full").contains(mode)) throw new IOException("INVALID_PERMISSION_MODE");
+        return mode;
     }
 
     /** Adjusts a wake's task record before it is written ({@link FeedAgent} for its own conversation). */
@@ -64,7 +74,7 @@ final class ProactiveEventJobs {
 
     static JSONObject request(JSONObject wake, long now) throws Exception {
         JSONObject binding = wake.getJSONObject("binding");
-        String permission = permission(wake);
+        String permission = EventReach.mode(wake);
         JSONObject request = new JSONObject().put("id", wake.getString("taskId")).put("prompt", ProactiveEventContext.wakePrompt(wake, permission))
                 .put("foreground", FOREGROUND).put("screenshot", "").put("createdAt", now)
                 .put("conversationId", wake.getString("threadId")).put("permissionMode", permission)
@@ -80,7 +90,7 @@ final class ProactiveEventJobs {
 
     void notifyUser(String taskId) throws Exception { notify.dispatch(taskId); }
 
-    /** Write the task files before the bus commits the proposal and its notification marker. */
+    /** Write the task files before the bus commits the job. A queued one is published only after that ({@link #publish}). */
     void materialize(JSONObject wake, long now) throws Exception {
         File directory = directory(wake.getString("taskId"));
         File request = new File(directory, "request.json");
@@ -88,10 +98,20 @@ final class ProactiveEventJobs {
         JSONObject saved = new JSONObject(read(request));
         boolean auto = wake.getString("kind").equals("wake");
         if (!new File(directory, "state.json").isFile()) state(directory, saved, auto ? "queued" : "needs_user", auto ? QUEUED : proposalMessage(wake));
-        // TaskBroker announces a queued job itself when it starts; only a proposal needs the user now.
-        if (auto) {
-            if (!new File(directory, "ready").exists()) publisher.publish(directory, saved.getString("conversationId"));
-        }
+    }
+
+    /**
+     * Hand a job the bus already holds as queued to the task queue, whose own thread may take it at once.
+     * TaskBroker announces it when it starts; only a proposal needs the user before that.
+     */
+    void publish(JSONObject wake) throws Exception {
+        publisher.publish(directory(wake.getString("taskId")), wake.getString("threadId"));
+    }
+
+    /** Whether the bus queued this job but its hand-over to the task queue was interrupted. */
+    boolean unpublished(String taskId) throws Exception {
+        File directory = directory(taskId);
+        return !new File(directory, "ready").exists() && !new File(directory, "done").exists();
     }
 
     /** Show the user's binding label on the confirmation card/notification without interpreting event data. */
@@ -106,19 +126,11 @@ final class ProactiveEventJobs {
         File directory = directory(wake.getString("taskId"));
         File request = new File(directory, "request.json");
         JSONObject saved = request.isFile() ? new JSONObject(read(request)) : request(wake, now);
-        String permission = permission(wake);
+        String permission = EventReach.mode(wake);
         saved.put("permissionMode", permission).put("prompt", ProactiveEventContext.wakePrompt(wake, permission)).put("confirmedAt", now);
         write(request, saved.toString());
         state(directory, saved, "queued", QUEUED);
-        publisher.publish(directory, saved.getString("conversationId"));
-    }
-
-    void declined(JSONObject wake, long now) throws Exception {
-        File directory = directory(wake.getString("taskId"));
-        File request = new File(directory, "request.json");
-        JSONObject saved = request.isFile() ? new JSONObject(read(request)) : request(wake, now);
-        state(directory, saved, "cancelled", DECLINED);
-        write(new File(directory, "done"), "declined");
+        publish(wake);
     }
 
     /** The user snoozed a proposal: the job keeps waiting without `ready`, and says until when. */
@@ -127,7 +139,7 @@ final class ProactiveEventJobs {
         File request = new File(directory, "request.json");
         JSONObject saved = request.isFile() ? new JSONObject(read(request)) : request(wake, now);
         long until = wake.getLong("snoozeUntil");
-        state(directory, saved, "needs_user", String.format(SNOOZED, java.time.Instant.ofEpochMilli(until)), until);
+        state(directory, saved, "needs_user", String.format(SNOOZED, java.time.Instant.ofEpochMilli(until)), Map.of("snoozeUntil", until));
     }
 
     /** A snoozed proposal's time came: it asks the user again exactly like a new proposal. */
@@ -138,6 +150,40 @@ final class ProactiveEventJobs {
         if (new File(directory, "ready").exists() || new File(directory, "done").exists()) return false;
         state(directory, saved, "needs_user", proposalMessage(wake));
         return true;
+    }
+
+    /**
+     * The bus ended this wake before or while it ran. A published job ends through its own cancel marker,
+     * which the queue and a running turn both obey; one that was never handed over gets its end here, also
+     * when the answer came before its files. A purged conversation has no directory left.
+     */
+    void close(JSONObject wake, long now) throws Exception {
+        File directory = new File(tasks, wake.getString("taskId"));
+        if (!directory.isDirectory() || new File(directory, "done").exists()) return;
+        if (new File(directory, "ready").exists()) {
+            write(new File(directory, "cancel"), "1");
+            return;
+        }
+        File request = new File(directory, "request.json");
+        if (!request.isFile()) write(request, request(wake, now).toString());
+        JSONObject saved = new JSONObject(read(request));
+        String done = wake.getString("state");
+        switch (done) {
+            case "declined" -> state(directory, saved, "cancelled", DECLINED);
+            case "expired" -> state(directory, saved, "cancelled", EXPIRED, Map.of("messageCode", "EVENT_PROPOSAL_EXPIRED"));
+            default -> {
+                state(directory, saved, "cancelled", REVOKED);
+                done = "cancelled";
+            }
+        }
+        write(new File(directory, "done"), done);
+    }
+
+    /** The code and detail a finished job recorded for its terminal message. */
+    JSONObject reason(String taskId) throws Exception {
+        File record = new File(directory(taskId), "state.json");
+        JSONObject state = record.isFile() ? new JSONObject(read(record)) : new JSONObject();
+        return new JSONObject().put("code", state.optString("messageCode")).put("detail", state.optString("messageDetail")).put("message", state.optString("message"));
     }
 
     /** The job's terminal marker, or null while it has not finished. */
@@ -154,13 +200,13 @@ final class ProactiveEventJobs {
     }
 
     private static void state(File directory, JSONObject request, String state, String message) throws Exception {
-        state(directory, request, state, message, 0);
+        state(directory, request, state, message, Map.of());
     }
 
-    private static void state(File directory, JSONObject request, String state, String message, long snoozeUntil) throws Exception {
+    private static void state(File directory, JSONObject request, String state, String message, Map<String, Object> details) throws Exception {
         JSONObject record = new JSONObject().put("id", request.getString("id")).put("state", state)
                 .put("prompt", request.getString("prompt")).put("message", message).put("updatedAt", System.currentTimeMillis());
-        if (snoozeUntil > 0) record.put("snoozeUntil", snoozeUntil);
+        for (Map.Entry<String, Object> detail : details.entrySet()) record.put(detail.getKey(), detail.getValue());
         write(new File(directory, "state.json"), record.toString());
     }
 

@@ -93,7 +93,7 @@ public final class AppBudgetApprovalTest {
 
 final class NativeBridge {
     static String mode = "ask";
-    static String phonePermission(String thread) { return mode; }
+    static String callPermission(JSONObject call) { return mode; }
 }
 final class PhoneAppCatalog {
     static int user = 10;

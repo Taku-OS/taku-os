@@ -55,7 +55,7 @@ final class MemoryChoice {
             throw new IOException("MEMORY_SOURCE_UNAVAILABLE");
         JSONObject args = call.getJSONObject("arguments");
         action = save ? "remember" : args.getString("action");
-        if (!save && !java.util.Set.of("edit", "stop", "forget").contains(action))
+        if (!save && !java.util.Set.of("edit", "stop", "allow", "forget").contains(action))
             throw new IOException("INVALID_MEMORY_ACTION");
         if (args.has("schedule") && !(save || action.equals("edit"))) throw new IOException("INVALID_MEMORY_ACTION");
         schedule = args.has("schedule") ? slot(args.getJSONObject("schedule")) : null;
@@ -65,6 +65,9 @@ final class MemoryChoice {
         quote = save || action.equals("edit") ? line(args, "text") : "";
         if (!words.text.contains(quote)) throw new IOException("MEMORY_USER_QUOTE_REQUIRED");
     }
+
+    /** Letting the assistant use an entry again is the user's own decision in every permission mode. */
+    boolean needsAnswer() { return action.equals("allow"); }
 
     JSONObject card() throws Exception {
         boolean zh = words.text.codePoints().anyMatch(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.HAN);
@@ -78,6 +81,8 @@ final class MemoryChoice {
             question = switch (action) {
                 case "edit" -> zh ? "把「" + previous + "」改为「" + quote + "」？" : "Replace “" + previous + "” with “" + quote + "”?";
                 case "stop" -> zh ? "停止让助手使用「" + previous + "」？仍保留在本机。" : "Stop AI use of “" + previous + "”? Keep on device.";
+                case "allow" -> zh ? "允许助手使用「" + previous + "」？相关回答可将这条内容提供给所选模型。"
+                        : "Allow AI use of “" + previous + "”? It can be shared with your selected AI.";
                 default -> zh ? "忘记「" + previous + "」？原聊天保留。" : "Forget “" + previous + "”? Original chat stays.";
             };
             options.put(zh ? "确认" : "Confirm");
