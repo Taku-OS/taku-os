@@ -46,7 +46,7 @@ public final class NotebookFilingJob extends JobService {
                 Log.w(TAG, "Could not schedule Notebook filing");
             }
         } catch (RuntimeException unavailable) {
-            Log.w(TAG, "Could not schedule Notebook filing", unavailable);
+            Log.w(TAG, "Could not schedule Notebook filing: " + LibraryAccess.code(unavailable));
         }
     }
 

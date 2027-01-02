@@ -22,7 +22,7 @@ private fun bareEditText(context: Context): EditText = EditText(context).apply {
 
 /**
  * A borderless pill field with an optional caption label and error text (Figma Mobile / Text Field).
- * Read and edit the text through [editText].
+ * Read and edit the text through [editText]. A [multiline] field grows with its text.
  */
 class TakuTextField @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null, defStyleAttr: Int = 0) :
     LinearLayout(context, attrs, defStyleAttr) {
@@ -37,9 +37,39 @@ class TakuTextField @JvmOverloads constructor(context: Context, attrs: Attribute
     var secure = false
         set(value) {
             field = value
-            editText.inputType = if (value) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_CLASS_TEXT
+            applyInputType()
             refresh()
         }
+
+    /**
+     * Several lines instead of one: Enter starts a new line, and the field grows from three lines to
+     * eight, then scrolls (set `editText.minLines` and `maxLines` after this for other limits). The
+     * corners keep the radius the one-line pill has. A [secure] field stays on one line.
+     */
+    var multiline = false
+        set(value) {
+            field = value
+            applyInputType()
+            refresh()
+        }
+
+    private fun applyInputType() {
+        val lines = multiline && !secure
+        editText.inputType = InputType.TYPE_CLASS_TEXT or when {
+            secure -> InputType.TYPE_TEXT_VARIATION_PASSWORD
+            lines -> InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            else -> 0
+        }
+        editText.minLines = if (lines) 3 else 1
+        editText.maxLines = if (lines) 8 else 1
+        editText.gravity = Gravity.START or if (lines) Gravity.TOP else Gravity.CENTER_VERTICAL
+        // The padding belongs to the text, so a tap above or below the lines still lands in it.
+        val vertical = if (lines) TakuTheme.dpInt(context, TakuSpace.REGULAR) else 0
+        editText.setPadding(0, vertical, 0, vertical)
+        row.layoutParams = row.layoutParams.apply {
+            height = if (lines) LayoutParams.WRAP_CONTENT else TakuTheme.dpInt(context, TakuSize.FIELD_HEIGHT)
+        }
+    }
 
     init {
         orientation = VERTICAL
@@ -78,7 +108,8 @@ class TakuTextField @JvmOverloads constructor(context: Context, attrs: Attribute
         TakuTheme.text(editText, TakuText.BODY_16_24, colors.labelsPrimary)
         editText.setHintTextColor(colors.labelsPlaceholder)
         editText.transformationMethod = if (secure && !revealed) PasswordTransformationMethod.getInstance() else null
-        row.background = TakuShapes.fill(context, colors.fillsControlBackground, TakuRadius.FULL)
+        row.background = TakuShapes.fill(context, colors.fillsControlBackground,
+            if (multiline && !secure) TakuRadius.CARDS_AND_MENUS else TakuRadius.FULL)
         val side = TakuTheme.dpInt(context, TakuSpace.STANDARD)
         row.setPadding(side, 0, side, 0)
         (label.layoutParams as LayoutParams?)?.bottomMargin = gap

@@ -299,8 +299,8 @@ function settingsContent() {
         'change-setting', 'open-reminder-android-settings');
     const serviceIssue = /^[A-Z_]+$/.test(state.arrivalHostStatus);
     // The one explanation kept: it says what the location is used for where the user grants it.
-    return `<p>${esc(t('Taku Memory uses your location to bring up relevant saves when you arrive somewhere.',
-      'Taku 记忆会使用你的位置，在你到达相关地点时提醒你查看以前的收藏。'))}</p>`
+    return `<p>${esc(t('Memory uses your location to bring up relevant saves when you arrive somewhere.',
+      '「记忆」会使用你的位置，在你到达相关地点时提醒你查看以前的收藏。'))}</p>`
       + settingSection(t('Android settings', 'Android 设置'), permissions)
       + (serviceIssue ? `<p role="status">${esc(t('Taku Arrival is unavailable. Reminders will resume when it is available.',
         'Taku 到达服务暂不可用，恢复后会继续提醒。'))}</p>` : '');

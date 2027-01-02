@@ -544,7 +544,7 @@ final class NotebookScreenshotOverlay {
         try {
             operation.run();
         } catch (RuntimeException failure) {
-            Log.w("NotebookOverlay", "Screenshot action could not finish", failure);
+            Log.w("NotebookOverlay", "Screenshot action could not finish: " + LibraryAccess.code(failure));
             Toast.makeText(context, "Couldn't finish. Try again.", Toast.LENGTH_SHORT).show();
         }
     }

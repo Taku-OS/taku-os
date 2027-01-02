@@ -51,6 +51,11 @@ record ScreenSource(String packageName, String label, String url, int windowId, 
         return UNKNOWN;
     }
 
+    /** A screen that shows one of these is not read at all: the text around it belongs to the same form. */
+    private static boolean isPrivate(AccessibilityNodeInfo node) {
+        return node.isPassword() || node.isAccessibilityDataSensitive();
+    }
+
     private static List<String> visibleWebText(AccessibilityNodeInfo root) {
         var stack = new ArrayDeque<AccessibilityNodeInfo>();
         var text = new ArrayList<String>();
@@ -58,7 +63,8 @@ record ScreenSource(String packageName, String label, String url, int windowId, 
         for (int visited = 0; !stack.isEmpty() && visited < 80 && text.size() < 20; visited++) {
             var node = stack.pop();
             if (!node.isVisibleToUser()) continue;
-            if (!node.isEditable() && !node.isPassword()) {
+            if (isPrivate(node)) return List.of();
+            if (!node.isEditable()) {
                 var value = node.getText() == null ? node.getContentDescription() : node.getText();
                 if (value != null && !value.toString().isBlank() && value.length() <= 100) {
                     text.add(value.toString());
@@ -79,6 +85,7 @@ record ScreenSource(String packageName, String label, String url, int windowId, 
         for (int visited = 0; !stack.isEmpty() && visited < 240; visited++) {
             var node = stack.pop();
             if (!node.isVisibleToUser()) continue;
+            if (isPrivate(node)) return null;
             if (node.isClickable() && node.getClassName() != null
                     && "android.view.View".contentEquals(node.getClassName())) {
                 Post post = xPost(node);
@@ -99,7 +106,7 @@ record ScreenSource(String packageName, String label, String url, int windowId, 
         String body = "";
         for (int i = 0; i < node.getChildCount(); i++) {
             var child = node.getChild(i);
-            if (child == null || !child.isVisibleToUser() || child.isPassword() || child.isEditable()
+            if (child == null || !child.isVisibleToUser() || isPrivate(child) || child.isEditable()
                     || child.getClassName() == null
                     || !"android.widget.TextView".contentEquals(child.getClassName()) || child.getText() == null) {
                 continue;
@@ -142,7 +149,7 @@ record ScreenSource(String packageName, String label, String url, int windowId, 
     private static String url(AccessibilityNodeInfo root, String pkg) {
         for (String id : ADDRESS_BARS.getOrDefault(pkg, List.of())) {
             for (var address : root.findAccessibilityNodeInfosByViewId(pkg + ":id/" + id)) {
-                if (!address.isVisibleToUser() || address.isFocused() || address.getText() == null) continue;
+                if (!address.isVisibleToUser() || isPrivate(address) || address.isFocused() || address.getText() == null) continue;
                 String text = address.getText().toString().strip();
                 Uri parsed = Uri.parse(text);
                 if (("https".equals(parsed.getScheme()) || "http".equals(parsed.getScheme()))

@@ -102,7 +102,7 @@ final class Recall {
  static Embedder load(java.util.concurrent.Callable<Embedder> open){
   try{Embedder e=open.call();embedderError="";return e;}
   catch(LinkageError e){embedderUnlinkable=true;embedderError=e.toString();android.util.Log.e("TakuMemory","ONNX Runtime native libraries unavailable; vector recall disabled until restart",e);}
-  catch(Exception e){embedderError=String.valueOf(e.getMessage());android.util.Log.w("TakuMemory","Embedding model unavailable",e);}
+  catch(Exception e){embedderError=org.agentos.notebook.LibraryAccess.reason(e);android.util.Log.w("TakuMemory","Embedding model unavailable: "+org.agentos.notebook.LibraryAccess.code(e));}
   return null;
  }
 
@@ -256,7 +256,7 @@ final class Recall {
         hits = vectors.get(20, java.util.concurrent.TimeUnit.SECONDS);
     } catch (java.util.concurrent.TimeoutException | java.util.concurrent.ExecutionException failure) {
         vectors.cancel(true);
-        android.util.Log.w("TakuMemory", "Evidence vector search unavailable", failure);
+        android.util.Log.w("TakuMemory", "Evidence vector search unavailable: "+org.agentos.notebook.LibraryAccess.code(failure));
         hits = new VectorHits(null, List.of(), 0, 0);
     }
     lists.add(hits.evidence());
@@ -461,6 +461,7 @@ final class Recall {
  }
 
  private static String renderProfile(MemoryStore s,JSONObject p,String text,long builtAt,long now,Embedder e,float[] qv,boolean turn)throws Exception{
+  p=s.card.shared(p);
   JSONArray me=p.optJSONArray("me"),ps=p.optJSONArray("people");if(me==null)me=new JSONArray();if(ps==null)ps=new JSONArray();
   java.time.LocalDate today=java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate();
   StringBuilder out=new StringBuilder(me.length()>0?"About you: ":"");List<Object[]> scored=new ArrayList<>();

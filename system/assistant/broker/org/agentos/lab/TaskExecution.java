@@ -15,17 +15,15 @@ final class TaskExecution {
             CodexAppServer.control(dir, r);
             return;
         }
-        if (new File(dir, "cancel").exists()) {
-            TaskBroker.state(dir, r, "cancelled", "Cancelled before execution.");
-            CodexAppServer.writePanelCompletion(dir, r, "cancelled");
-            TaskBroker.finish(dir, "cancelled");
-            TaskBroker.notifyUser(r.getString("id"));
-            return;
-        }
         // Event wakes acquire managed screens on demand. Ordinary composer turns still
         // need backgroundDisplayId for native builds, without a foreground capture.
         boolean chat = r.has("conversationId");
-        boolean event = chat && r.optJSONObject("eventWake") != null;
+        boolean event = chat && EventTurn.isEvent(r);
+        if (new File(dir, "cancel").exists() || event && !ProactiveEvents.admitShared(r)) {
+            CodexAppServer.finishTask(dir, r, "cancelled", "Cancelled before execution.");
+            TaskBroker.notifyUser(r.getString("id"));
+            return;
+        }
         FeedTurns.started.accept(r);
         TaskBroker.state(dir, r, "running", event ? "Taku is working. You can continue using your phone."
                 : "Preparing the independent execution screen…");

@@ -4,6 +4,7 @@ import android.net.Uri;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import org.agentos.notebook.LibraryAccess;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -111,7 +112,15 @@ final class ConflictCards {
     private final java.util.Map<String,Membership> memberships=new LinkedHashMap<>();
     private long snapshotRevision;
 
+    /** Leases live in memory, so unlike the stores nothing else would refuse this on a locked phone. */
     JSONObject snapshot() throws Exception {
+        LibraryAccess.require(store.context);
+        JSONObject live=live();
+        LibraryAccess.require(store.context);
+        return live;
+    }
+
+    private JSONObject live() throws Exception {
         List<Group> visible;
         JSONArray retained;
         long revision;
@@ -162,6 +171,7 @@ final class ConflictCards {
     JSONObject action(JSONObject p) throws Exception {
         String id=p.getString("decisionId");
         long revision=p.getLong("decisionRevision");
+        LibraryAccess.require(store.context);
         synchronized(store){
             synchronized(input){
                 input.read(store.now());

@@ -1,0 +1,128 @@
+{
+ "artifacts": [
+  {
+   "path": "org/robolectric/annotations/4.16.1/annotations-4.16.1.jar",
+   "sha256": "65a55f0b3cbcfbfc675b0c9075a30edc3b95e6e772a911d874197cc528c9d7b1"
+  },
+  {
+   "path": "org/robolectric/junit/4.16.1/junit-4.16.1.jar",
+   "sha256": "c5b1a61599347ab9a5dc692104b457cd3c31375cd6eecf9b956749309091b5e8"
+  },
+  {
+   "path": "org/robolectric/nativeruntime/4.16.1/nativeruntime-4.16.1.jar",
+   "sha256": "55e339282dde0466dcfbce0fd861562bed59bc43f41012d21d750d07147c9e98"
+  },
+  {
+   "path": "org/robolectric/pluginapi/4.16.1/pluginapi-4.16.1.jar",
+   "sha256": "ba72852745647202c40f1937ddca813bfa1be7707f84e3f65beae2c49d592174"
+  },
+  {
+   "path": "org/robolectric/plugins-maven-dependency-resolver/4.16.1/plugins-maven-dependency-resolver-4.16.1.jar",
+   "sha256": "6643b0d9bfdf192a4b971f50e61aa93816b75b9a4334e693f0e2dcedc88b944a"
+  },
+  {
+   "path": "org/robolectric/resources/4.16.1/resources-4.16.1.jar",
+   "sha256": "fb16b2c000cc1b91c6f26b6f6c08459e5b1ee35d99cfb908f20a73a05f3f962c"
+  },
+  {
+   "path": "org/robolectric/robolectric/4.16.1/robolectric-4.16.1.jar",
+   "sha256": "ebfd48a0255689b0e58a3bbc6c794dc0c0d7b48ce31006fe2613cf7548cba229"
+  },
+  {
+   "path": "org/robolectric/sandbox/4.16.1/sandbox-4.16.1.jar",
+   "sha256": "14a9bd67d4765c5d6c4ff57ddf339cb447e63df4a46bac650c093a15e2209bdf"
+  },
+  {
+   "path": "org/robolectric/shadowapi/4.16.1/shadowapi-4.16.1.jar",
+   "sha256": "6f997b1c0d169a01a967dff2661a95f4c2c2b5b008e8b9e1fba0b2682d6f8c6d"
+  },
+  {
+   "path": "org/robolectric/shadows-framework/4.16.1/shadows-framework-4.16.1.jar",
+   "sha256": "a59802cffec783aa0e7df1489b0c2ce1126ef7cdedb940ffc378eb61e86958c8"
+  },
+  {
+   "path": "org/robolectric/utils/4.16.1/utils-4.16.1.jar",
+   "sha256": "8088e94dcaa5cd36251492b1e1155ea2b636756b2271dbbb2d325a012c8a30e2"
+  },
+  {
+   "path": "org/robolectric/utils-reflector/4.16.1/utils-reflector-4.16.1.jar",
+   "sha256": "f1c49f95cb3a94ec6fcebfdf1753dd12a879ce5703b3b851f63fb8b412210eb9"
+  },
+  {
+   "path": "org/robolectric/nativeruntime-dist-compat/1.0.18/nativeruntime-dist-compat-1.0.18.jar",
+   "sha256": "a6c34d92c990754e5aee076032a36f8e38fcacb5eb878ebe0a324509f3864eef"
+  },
+  {
+   "path": "junit/junit/4.13.2/junit-4.13.2.jar",
+   "sha256": "8e495b634469d64fb8acfa3495a065cbacc8a0fff55ce1e31007be4c16dc57d3"
+  },
+  {
+   "path": "org/hamcrest/hamcrest-core/1.3/hamcrest-core-1.3.jar",
+   "sha256": "66fdef91e9739348df7a096aa384a5685f4e875584cce89386a7a47251c4d8e9"
+  },
+  {
+   "path": "com/google/guava/guava/33.4.8-jre/guava-33.4.8-jre.jar",
+   "sha256": "f3d7f57f67fd622f4d468dfdd692b3a5e3909246c28017ac3263405f0fe617ed"
+  },
+  {
+   "path": "com/google/guava/failureaccess/1.0.3/failureaccess-1.0.3.jar",
+   "sha256": "cbfc3906b19b8f55dd7cfd6dfe0aa4532e834250d7f080bd8d211a3e246b59cb"
+  },
+  {
+   "path": "org/ow2/asm/asm/9.9/asm-9.9.jar",
+   "sha256": "03d99a74ad1ee5c71334ef67437f4ef4fe3488caa7c96d8645abc73c8e2017d4"
+  },
+  {
+   "path": "org/ow2/asm/asm-commons/9.9/asm-commons-9.9.jar",
+   "sha256": "db2f6f26150bbe7c126606b4a1151836bcc22a1e05a423b3585698bece995ff8"
+  },
+  {
+   "path": "org/ow2/asm/asm-tree/9.9/asm-tree-9.9.jar",
+   "sha256": "42178f3775c9c63f9e5e1446747d29b4eca4d91bd6e75e5c43cfa372a47d38c6"
+  },
+  {
+   "path": "org/ow2/asm/asm-analysis/9.9/asm-analysis-9.9.jar",
+   "sha256": "6a15d28e8bd29ba4fd5bca4baf9b50e8fba2d7b51fbf78cfa0c875a7214c678b"
+  },
+  {
+   "path": "org/ow2/asm/asm-util/9.9/asm-util-9.9.jar",
+   "sha256": "3842e13cfe324ee9ab7cdc4914be9943541ead397c17e26daf0b8a755bede717"
+  },
+  {
+   "path": "javax/inject/javax.inject/1/javax.inject-1.jar",
+   "sha256": "91c77044a50c481636c32d916fd89c9118a72195390452c81065080f957de7ff"
+  },
+  {
+   "path": "javax/annotation/javax.annotation-api/1.3.2/javax.annotation-api-1.3.2.jar",
+   "sha256": "e04ba5195bcd555dc95650f7cc614d151e4bcd52d29a10b8aa2197f3ab89ab9b"
+  },
+  {
+   "path": "org/conscrypt/conscrypt-openjdk-uber/2.5.2/conscrypt-openjdk-uber-2.5.2.jar",
+   "sha256": "eaf537d98e033d0f0451cd1b8cc74e02d7b55ec882da63c88060d806ba89c348"
+  },
+  {
+   "path": "org/bouncycastle/bcprov-jdk18on/1.81/bcprov-jdk18on-1.81.jar",
+   "sha256": "249f396412b0c0ce67f25c8197da757b241b8be3ec4199386c00704a2457459b"
+  },
+  {
+   "path": "com/almworks/sqlite4java/sqlite4java/1.0.392/sqlite4java-1.0.392.jar",
+   "sha256": "243a64470fda0e86a6fddeb0af4c7aa9426ce84e68cbfe18d75ee5da4b7e0b92"
+  },
+  {
+   "path": "com/ibm/icu/icu4j/77.1/icu4j-77.1.jar",
+   "sha256": "b3640b9f416a4411fd33c59abbeea8fd57d024c23e1819bf9673220a97499fe3"
+  },
+  {
+   "path": "com/google/errorprone/error_prone_annotations/2.7.1/error_prone_annotations-2.7.1.jar",
+   "sha256": "cd5257c08a246cf8628817ae71cb822be192ef91f6881ca4a3fcff4f1de1cff3"
+  },
+  {
+   "path": "com/google/auto/value/auto-value-annotations/1.6.3/auto-value-annotations-1.6.3.jar",
+   "sha256": "0e951fee8c31f60270bc46553a8586001b7b93dbb12aec06373aa99a150392c0"
+  },
+  {
+   "path": "androidx/test/monitor/1.7.2/monitor-1.7.2.aar",
+   "sha256": "868cc120d10d024b886fa157e1e1eaee0e6a8e5d55e7f765ef41d8fc0fea775b"
+  }
+ ]
+}

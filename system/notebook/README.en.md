@@ -7,7 +7,7 @@ Notebook stores user-saved screenshots, verified source links, and notes in one 
 ## Usage
 
 1. Enable AI Sidekick in Shortcuts. A screenshot in the unlocked owner session shows **Save** and **Ask Taku** by default. See [Agent controls](../assistant/assets/skills/taku-open-access/references/automation.md#ai-sidekick-controls) to customize the rail.
-2. Grant photo access to Taku Memory. For optional source metadata, enable **Include source details** and the **Taku Memory screenshots** accessibility service.
+2. Grant photo access to Memory. For optional source metadata, enable **Include source details** and the **Memory screenshots** accessibility service.
 3. Tap **Save** to store the current image. In Memory → Saved, open it, change its list or add a note. Background filing, summarization and source lookup preserve manual changes. Sharing and editing are available for Discord and supported social apps.
 4. Tap **View source** from an item detail screen to open the verified original post (X links open in the X app when installed, or fall back to the browser).
 
@@ -30,7 +30,7 @@ System integrations call `content://org.agentos.notebook` (direct access for Age
 | --- | --- |
 | Read entries and lists | `get`, `recall`, `queryEntries`, `lists` |
 | Save text/link notes | `saveNote` (title required, optional summary, sourceUrl and kind=knowledge) |
-| Manage entries and lists | `editEntry`, `batchEntries`, `createList`, `updateList` |
+| Manage entries and lists | `editEntry`, `batchEntries` (move, delete, restore within 24 hours), `setEntryReminder`, `createList`, `updateList`, `reorderLists`, `deleteList` |
 | Open and retry source links | `open`, `openSource`, `retrySource`, `copySource` |
 | Pose reference | `recall` with `purpose=pose_reference`, `openPose` |
 | Arrival reminders | `placeReminderStatus`, `setPlaceRemindersEnabled`, `placeReminderIntent` |

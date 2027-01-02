@@ -64,7 +64,10 @@ final class Delta {
   out.show=show.toString();out.freshText=fresh.toString();return out;
  }
  static String pair(String prev,String line){return key(prev+"\u0001"+line);}
- static String key(String s){
+ /** A keyed fingerprint cut to the stored length. */
+ static String keyed(String fingerprint){return fingerprint.substring(0,16);}
+ static String key(String s){return keyed(MemoryStore.blind(plainKey(s)));}
+ private static String plainKey(String s){
   try{byte[] d=MessageDigest.getInstance("SHA-1").digest(s.getBytes(StandardCharsets.UTF_8));StringBuilder b=new StringBuilder();for(int i=0;i<8;i++)b.append(String.format(Locale.ROOT,"%02x",d[i]));return b.toString();}
   catch(Exception e){throw new IllegalStateException(e);}
  }

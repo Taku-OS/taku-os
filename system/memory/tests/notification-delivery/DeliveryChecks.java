@@ -63,7 +63,7 @@ public final class DeliveryChecks extends Instrumentation {
         long id=-1;
         try{
             id=ProactiveNotice.deliver(context,store,"message",title,"Test reminder "+key,key,text,store.now(),
-                    new JSONObject().put("message",text).put("package",SOURCE).put("request",true),capture);
+                    new JSONObject().put("message",text).put("package",SOURCE).put("request",true),OutgoingGate.reminder(store,"message",capture));
             if(afterWrite){
                 check(call("await-write").getBoolean("written"),"Home did not write the card");
                 String card=stored().getString(0);
@@ -115,7 +115,7 @@ public final class DeliveryChecks extends Instrumentation {
         var extra=new JSONObject().put("message",text).put("package",SOURCE).put("request",true);
         var cards=new ConflictCards(store,flow);
         var answer=new JSONObject().put("selection",slot("19:30","20:15").put("intent","invite_self"));
-        check(ProactiveNotice.deliver(context,store,"message",key,text,key,text,now,extra,capture)==-1,
+        check(ProactiveNotice.deliver(context,store,"message",key,text,key,text,now,extra,OutgoingGate.reminder(store,"message",capture))==-1,
                 "ordinary result must wait for the comparison at publication");
         check(!store.nudges(0,100).toString().contains(key),"pending suggestion leaked into nudge history");
         boolean late=scenario.equals("late"), repost=scenario.equals("repost");
@@ -141,7 +141,7 @@ public final class DeliveryChecks extends Instrumentation {
         check(store.nudges(0,100).toString().contains(key)==ordinary,"incorrect local history "+scenario);
         if(late){
             check(flow.read(store.now()).getJSONArray("conflicts").length()==1,"late conflict still available for inspection");
-            check(ProactiveNotice.deliver(context,store,"message",key,text,key,text,now,extra,capture)==-1,
+            check(ProactiveNotice.deliver(context,store,"message",key,text,key,text,now,extra,OutgoingGate.reminder(store,"message",capture))==-1,
                     "a repeated completion cannot publish a second reminder");
         }
         flow.remove(key,now);
@@ -195,7 +195,7 @@ public final class DeliveryChecks extends Instrumentation {
                 int before=sends.get(),withdrawals=dismissals.get();
                 if(change.equals("during-send") || change.equals("before-notify")){
                     long id=store.saveNudge("message","Test",key,key,"",now);
-                    var display=new ProactiveNotice.Display(context,store,id,capture);
+                    var display=new ProactiveNotice.Display(context,store,id,OutgoingGate.reminder(store,"message",capture).saved(id));
                     boolean beforeNotify=change.equals("before-notify");
                     ProactiveNotice.build(context,id,"Test",key,true);
                     if(beforeNotify)flow.remove(key,now);
@@ -211,7 +211,7 @@ public final class DeliveryChecks extends Instrumentation {
                     var error=new java.util.concurrent.atomic.AtomicReference<Exception>();
                     runOnMainSync(()->{
                         try{
-                            ProactiveNotice.deliver(context,store,"message","Test",key,key,"",now,null,capture);
+                            ProactiveNotice.deliver(context,store,"message","Test",key,key,"",now,null,OutgoingGate.reminder(store,"message",capture));
                             switch(change){
                                 case "regrant" -> {
                                     store.configure(new JSONObject().put("sources",new JSONArray()));

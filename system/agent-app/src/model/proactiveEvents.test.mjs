@@ -3,17 +3,18 @@ import assert from 'node:assert/strict';
 import {
   activeSources, cadenceSpec, clip, createSnapshotGate, dayOffset, defaultBindingSpec, DIGEST_WINDOWS, elapsedTime, eventDigest,
   insideQuietHours, isPrivateSource, isSnoozed, localClock, normalizeEventError, otherSources, P0_SOURCES, parseBinding, parseBindings, parseConfirm,
-  parseDecline, parseDelete, parseEvents, parseProposals, parseSavedBinding, parseStatus, parseWakeFrame, proposalEvents, proposalsFor, quietHoursSpecs,
+  parseDecline, parseDelete, parseEvents, parseSavedBinding, parseStatus, parseWaiting, parseWakeFrame, proposalEvents, proposalsFor, quietHoursSpecs,
   quietHoursState, scheduleExpr, schedulePattern, shiftClock, SNOOZE_MARGIN_MS, SNOOZE_MS, snoozeUntil, summarizeSource, wallClock,
 } from './proactiveEvents.ts';
 import {proactiveTextFor} from '../i18n/proactive.ts';
+import {proposalChoices, proposalReason} from '../chat/proposalChoices.ts';
 import {busAnswers} from './proactiveEventsBusAnswers.mjs';
 
 const MAIN = '11111111-1111-4111-8111-111111111111', TASK = '22222222-2222-4222-8222-222222222222';
 const copy = value => JSON.parse(JSON.stringify(value));
 const bindings = () => parseBindings(copy(busAnswers.list)).value;
 const events = () => parseEvents(copy(busAnswers.log)).value;
-const proposals = () => parseProposals(copy(busAnswers.proposals)).value;
+const proposals = () => parseWaiting(copy(busAnswers.proposals)).value.proposals;
 const status = () => parseStatus(copy(busAnswers.status)).value;
 const NOW = 1796376672000;
 const en = proactiveTextFor('en'), zh = proactiveTextFor('zh');
@@ -98,11 +99,16 @@ test('open proposals parse with their binding snapshot; a damaged one refuses th
   ]);
   const settled = copy(busAnswers.proposals);
   settled.proposals[0].state = 'confirmed';
-  assert.deepEqual(parseProposals(settled).value.map(item => item.taskId), ['1796376601001', '1796376601003', '1796376660000']);
+  assert.deepEqual(parseWaiting(settled).value.proposals.map(item => item.taskId), ['1796376601001', '1796376601003', '1796376660000']);
+  settled.proposals[0].state = 'snoozed';
+  settled.proposals[0].binding.decision = 2;
+  const held = parseWaiting(settled).value;
+  assert.deepEqual(held.held.map(item => [item.taskId, item.binding.decision]), [[settled.proposals[0].taskId, 2]], 'put off on the bus, still its binding’s question');
+  assert.deepEqual([held.proposals.length, held.proposals[0].binding.decision], [3, 0]);
   const damaged = copy(busAnswers.proposals);
   damaged.proposals[1].binding.cadence = 'sometimes';
-  assert.equal(parseProposals(damaged).ok, false);
-  assert.equal(parseProposals({proposals: [{taskId: '../1', threadId: MAIN, eventIds: [], binding: copy(busAnswers.list.bindings[0])}]}).ok, false);
+  assert.equal(parseWaiting(damaged).ok, false);
+  assert.equal(parseWaiting({proposals: [{taskId: '../1', threadId: MAIN, eventIds: [], binding: copy(busAnswers.list.bindings[0])}]}).ok, false);
 });
 
 test('the log keeps payloads as given and drops only records it cannot identify', () => {
@@ -206,6 +212,8 @@ test('changing delivery sends a digest’s timers again, because the bus clears 
   assert.deepEqual(cadenceSpec(notification, 'immediate'), {id: 'bnd_1', expectedRevision: 1, cadence: 'immediate'});
   const silent = {...notification, cadence: 'silent_buffer', batchWindowMs: 0, quietWindowMs: 0, revision: 4};
   assert.deepEqual(cadenceSpec(silent, 'batch'), {id: 'bnd_1', expectedRevision: 4, cadence: 'batch', ...DIGEST_WINDOWS});
+  // Any change withdraws a grant, so the user's own edit of a binding that runs by itself states it again.
+  assert.equal(cadenceSpec({...silent, authorization: 'preauthorized'}, 'immediate').authorization, 'preauthorized');
   // What this binding had before it was silenced comes back, not the page's default.
   assert.deepEqual(cadenceSpec(silent, 'batch', {batchWindowMs: 900000, quietWindowMs: 0}), {id: 'bnd_1', expectedRevision: 4, cadence: 'batch', batchWindowMs: 900000});
   assert.deepEqual(cadenceSpec(silent, 'batch', {batchWindowMs: 0, quietWindowMs: 0}), {id: 'bnd_1', expectedRevision: 4, cadence: 'batch', ...DIGEST_WINDOWS});
@@ -258,22 +266,22 @@ test('event text is clipped to one plain line and never read as anything but tex
 test('a proposal’s card says what woke it from the events’ own fields, in either language', () => {
   const known = new Map(events().map(event => [event.id, event]));
   const [calendar, arrival, thread, digest] = proposals().map(proposal => ({binding: proposal.binding, ...proposalEvents(proposal, known)}));
-  assert.deepEqual(en.content(calendar, 1796377320000 - 12 * 60000), {title: 'Design review',
+  assert.deepEqual(en.content(calendar, 1796377320000 - 12 * 60000), {title: 'Design review', instructions: '',
     lines: [], facts: ['Starts in 12 min', `${localClock(1796377320000)} to ${localClock(1796380920000)}`, 'Room 4F']});
   assert.equal(en.content(calendar, 1796377320000).facts[0], 'Starts now');
   assert.equal(zh.content(calendar, 1796377320000 + 3 * 60000).facts[0], '已开始 3 分钟');
-  assert.deepEqual(en.content(arrival, NOW), {title: 'Arrived at office', lines: [], facts: [localClock(1796376600000)]});
-  assert.deepEqual(en.content(thread, NOW), {title: 'Build results', lines: ['result: green'], facts: ['build-done']});
-  assert.deepEqual(en.content(digest, NOW), {title: '2 notifications', lines: ['Slack · #launch', 'WeChat · Weekend dinner'], facts: []});
+  assert.deepEqual(en.content(arrival, NOW), {title: 'Arrived at office', instructions: '', lines: [], facts: [localClock(1796376600000)]});
+  assert.deepEqual(en.content(thread, NOW), {title: 'Build results', instructions: '', lines: ['result: green'], facts: ['build-done']});
+  assert.deepEqual(en.content(digest, NOW), {title: '2 notifications', instructions: '', lines: ['Slack · #launch', 'WeChat · Weekend dinner'], facts: []});
   assert.equal(zh.content(digest, NOW).title, '2 条通知');
   // One of two events left the log: the card still counts both and lists what it can read.
   const partial = {binding: digest.binding, events: digest.events.slice(0, 1), missing: 1};
-  assert.deepEqual(en.content(partial, NOW), {title: '2 notifications', lines: ['WeChat · Weekend dinner'], facts: ['and 1 more']});
+  assert.deepEqual(en.content(partial, NOW), {title: '2 notifications', instructions: '', lines: ['WeChat · Weekend dinner'], facts: ['and 1 more']});
   // Nothing readable is left: the binding's own label and the count, never an invented summary.
-  assert.deepEqual(en.content({binding: digest.binding, events: [], missing: 2}, NOW), {title: 'Notifications', lines: [], facts: ['2 events']});
-  assert.deepEqual(en.content({binding: {...arrival.binding, label: ''}, events: [], missing: 1}, NOW), {title: 'Arrivals', lines: [], facts: ['1 event']});
+  assert.deepEqual(en.content({binding: digest.binding, events: [], missing: 2}, NOW), {title: 'Notifications', instructions: '', lines: [], facts: ['2 events']});
+  assert.deepEqual(en.content({binding: {...arrival.binding, label: ''}, events: [], missing: 1}, NOW), {title: 'Arrivals', instructions: '', lines: [], facts: ['1 event']});
   const single = {binding: digest.binding, events: digest.events.slice(0, 1), missing: 0};
-  assert.deepEqual(en.content(single, NOW), {title: 'Weekend dinner', lines: ['Lin: Is 7 pm on Saturday OK? We can book the corner table.'], facts: ['WeChat']});
+  assert.deepEqual(en.content(single, NOW), {title: 'Weekend dinner', instructions: '', lines: ['Lin: Is 7 pm on Saturday OK? We can book the corner table.'], facts: ['WeChat']});
 });
 
 test('a schedule’s card shows the user’s own note and when it was scheduled for', () => {
@@ -281,16 +289,29 @@ test('a schedule’s card shows the user’s own note and when it was scheduled 
   const at = Date.UTC(2026, 11, 7, 0, 0);
   const view = {binding: schedule, missing: 0, events: [{id: 'evt_30', source: 'cron', matchKey: 'bnd_6', receivedAt: at, producer: {kind: 'cron', id: '', threadId: ''},
     payload: {scheduledFor: new Date(at).toISOString(), expr: '0 8 * * 1-5', timeZone: 'Asia/Shanghai'}}]};
-  assert.deepEqual(en.content(view, at), {title: 'Weekday plan', lines: ['Plan my day from the calendar.'], facts: [`Scheduled for ${localClock(at)}`]});
+  assert.deepEqual(en.content(view, at), {title: 'Weekday plan', instructions: 'Plan my day from the calendar.', lines: [], facts: [`Scheduled for ${localClock(at)}`]});
   assert.equal(en.content({...view, binding: {...schedule, label: '', instructions: ''}}, at).title, 'Scheduled run');
 });
 
+test('a schedule’s card keeps its instructions whole, before its first run and for a batch of due times', () => {
+  const last = 'Never place an order without asking me.';
+  const instructions = `${'Open the delivery app, look at the order and note its status.\n'.repeat(15)}${last}`;
+  assert.ok(instructions.length > 900 && instructions.length <= 1000, 'as long as the bus stores them');
+  const binding = {...bindings().find(row => row.cron), instructions}, at = Date.UTC(2026, 11, 7, 0, 0);
+  const due = [0, 1].map(day => ({id: `evt_3${day}`, source: 'cron', matchKey: 'bnd_6', receivedAt: at, producer: {kind: 'cron', id: '', threadId: ''},
+    payload: {scheduledFor: new Date(at + day * 86400000).toISOString(), expr: '0 8 * * 1-5', timeZone: 'Asia/Shanghai'}}));
+  for (const text of [en, zh]) for (const view of [{events: [], missing: 0}, {events: due.slice(0, 1), missing: 0}, {events: due, missing: 0}, {events: due, missing: 1}, {events: [], missing: 2}])
+    assert.equal(text.content({binding, ...view}, at).instructions, instructions);
+  // What came due is told beside them, not in their place.
+  assert.deepEqual(en.content({binding, events: due, missing: 0}, at), {title: '2 events', instructions, lines: ['Scheduled run', 'Scheduled run'], facts: []});
+});
+
 test('proposals show on the page they belong to, oldest first; TAKU’s page gathers them all', () => {
-  const views = proposals().map(proposal => ({taskId: proposal.taskId, threadId: proposal.threadId, binding: proposal.binding, createdAt: proposal.createdAt,
-    expiresAt: proposal.createdAt + 86400000, events: [], missing: 0, phase: 'open', snoozedUntil: 0, refused: '', message: ''}));
-  assert.deepEqual(proposalsFor(views.slice().reverse(), {threadId: MAIN, main: true}).map(view => view.taskId),
+  const views = proposals().map(proposal => ({id: proposal.taskId, kind: 'wake', threadId: proposal.threadId, binding: proposal.binding, createdAt: proposal.createdAt,
+    expiresAt: proposal.createdAt + 86400000, events: [], missing: 0, phase: 'open', snoozedUntil: 0, refused: '', reason: null}));
+  assert.deepEqual(proposalsFor(views.slice().reverse(), {threadId: MAIN, main: true}).map(view => view.id),
     ['1796376601000', '1796376601001', '1796376601003', '1796376660000']);
-  assert.deepEqual(proposalsFor(views, {threadId: TASK, main: false}).map(view => view.taskId), ['1796376601001', '1796376601003']);
+  assert.deepEqual(proposalsFor(views, {threadId: TASK, main: false}).map(view => view.id), ['1796376601001', '1796376601003']);
   assert.deepEqual(proposalsFor(views, {threadId: '33333333-3333-4333-8333-333333333333', main: false}), []);
 });
 
@@ -363,4 +384,65 @@ test('LIVE invitations have explicit grant, fixed delivery and bilingual consent
     assert.ok(copy('liveChoiceHint').includes('60'));
     assert.ok(copy('liveGrantTail').includes('60'));
   }
+});
+
+const scheduled = () => copy(busAnswers.list.bindings.find(binding => binding.cron));
+const scope = {capabilities: ['background_apps', 'web_lookup'], packages: ['com.example.food']};
+
+test('a proposal says when it last asked; a bus that does not say so asked when it was made', () => {
+  const [row] = copy(busAnswers.proposals).proposals;
+  const read = changes => parseWaiting({proposals: [{...row, ...changes}]}).value.proposals[0];
+  assert.deepEqual([read({}).createdAt, read({}).proposedAt], [1796376601000, 1796376601000]);
+  const returned = read({proposedAt: 1796466601000});
+  assert.deepEqual([returned.createdAt, returned.proposedAt], [1796376601000, 1796466601000]);
+});
+
+test('what waits for the user carries new schedules and stopped runs; a bus without them has none', () => {
+  const plain = parseWaiting(copy(busAnswers.proposals)).value;
+  assert.deepEqual([plain.grants, plain.blocked], [[], []]);
+  const asked = {...scheduled(), createdBy: 'agent', authorization: 'proposal', grantPending: true, requestedScope: scope};
+  const reason = {code: 'EVENT_NEEDS_SIGN_IN', detail: 'Example Food', message: 'This scheduled task needs you to sign in first. Example Food'};
+  const run = {...copy(busAnswers.proposals.proposals[0]), binding: asked, state: 'finished', outcome: 'needs_user', reason};
+  const waiting = parseWaiting({proposals: [], grants: [asked], blocked: [run]}).value;
+  assert.deepEqual(waiting.grants[0].requestedScope, scope);
+  assert.deepEqual(waiting.blocked[0].reason, reason);
+  // The user is never asked to allow a scope the card cannot name in full.
+  for (const requestedScope of [{capabilities: ['tap'], packages: []}, {capabilities: ['background_apps'], packages: []}, {capabilities: [], packages: ['com.example.food']}])
+    assert.equal(parseWaiting({proposals: [], grants: [{...asked, requestedScope}]}).ok, false);
+});
+
+test('a schedule’s terms name its times, its time zone and what its runs may do', () => {
+  const zh = proactiveTextFor('zh'), binding = parseBinding({...scheduled(), requestedScope: scope});
+  assert.deepEqual(zh.terms(binding), ['工作日 · 08:00', 'Asia/Shanghai', '在后台打开并查看 com.example.food · 联网查询天气']);
+  assert.deepEqual(zh.terms(parseBinding(scheduled())), ['工作日 · 08:00', 'Asia/Shanghai', '只读']);
+  assert.deepEqual(zh.terms(bindings()[0]), []);
+});
+
+test('a schedule’s terms follow the mode its grant keeps, with and without a requested scope', () => {
+  const allowed = (text, permissionMode, requestedScope) => text.terms(parseBinding({...scheduled(), permissionMode, ...(requestedScope ? {requestedScope} : {})})).slice(2).join(' · ');
+  const lookup = {capabilities: ['web_lookup'], packages: []};
+  // Read only runs the scope by itself, and nothing else.
+  assert.deepEqual([en, zh].map(text => allowed(text, 'readOnly')), ['Read only', '只读']);
+  assert.deepEqual([en, zh].map(text => allowed(text, 'readOnly', lookup)), ['Checks the weather online', '联网查询天气']);
+  assert.deepEqual([en, zh].map(text => allowed(text, 'readOnly', scope)),
+    ['Opens and looks at com.example.food in the background · Checks the weather online', '在后台打开并查看 com.example.food · 联网查询天气']);
+  // Asking ignores the scope: nothing in it is promised to run unattended, and it is not read only either.
+  for (const requestedScope of [undefined, lookup, scope])
+    assert.deepEqual([en, zh].map(text => allowed(text, 'ask', requestedScope)), ['Asks you before each action', '每次操作前都会先问你']);
+});
+
+test('the answers a card offers follow what it is about', () => {
+  const schedule = {...parseBinding(scheduled()), authorization: 'proposal'}, calendar = bindings()[1];
+  const offered = view => proposalChoices({kind: 'wake', phase: 'open', reason: null, ...view}).map(choice => [choice.reach, choice.label]);
+  assert.deepEqual(offered({kind: 'grant', binding: schedule}), [['always', 'allowAlways']]);
+  assert.deepEqual(offered({binding: schedule}), [['always', 'allowAlways'], ['once', 'allowOnce']]);
+  assert.deepEqual(offered({binding: calendar}), [['once', 'confirm']]);
+  const reason = {code: 'EVENT_NEEDS_PERMISSION', detail: 'Example Food', message: ''};
+  assert.deepEqual(offered({phase: 'blocked', binding: schedule, reason}), [['always', 'allowAlways']]);
+  // Already allowed, or stopped for something else: what it needs is not the schedule's to grant.
+  assert.deepEqual(offered({phase: 'blocked', binding: {...schedule, authorization: 'preauthorized'}, reason}), []);
+  for (const code of ['EVENT_NEEDS_SIGN_IN', 'EVENT_NEEDS_CONFIRMATION'])
+    assert.deepEqual(offered({phase: 'blocked', binding: schedule, reason: {...reason, code}}), [], code);
+  assert.deepEqual(offered({phase: 'running', binding: schedule}), []);
+  assert.equal(proposalReason({reason}, 'zh'), '定时任务没有所需权限，未能完成。Example Food');
 });

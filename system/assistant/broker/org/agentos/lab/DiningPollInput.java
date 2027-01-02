@@ -148,7 +148,7 @@ final class DiningPollInput {
                         .put("threadId", owner.threadId()).put("turnId", owner.turnId())))
                 throw error("DINING_POLL_EXECUTION_OWNER_CHANGED");
             if (!"full".equals(task.optString("permissionMode", "full"))
-                    || !"full".equals(NativeBridge.phonePermissions.getOrDefault(owner.threadId(), "full")))
+                    || !"full".equals(NativeBridge.phonePermission(owner.threadId())))
                 throw error("DINING_POLL_PERMISSION_REQUIRED");
             if (!owner.requestId().matches("[0-9]{13,17}")
                     || new File(new File(TaskBroker.TASKS, owner.requestId()), "cancel").exists())

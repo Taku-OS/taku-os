@@ -595,7 +595,8 @@ public final class NativeTurnSkillsTest {
                     && rig.requests("turn/start").isEmpty(), "unconfirmed proposal cannot enter runtime or run device commands");
             check(new JSONObject(TaskBroker.read(new File(task, "state.json"))).getString("state").equals("needs_user"),
                     "unconfirmed proposal remains needs_user");
-            JSONObject confirm = new JSONObject().put("action", "confirm").put("taskId", task.getName());
+            JSONObject confirm = new JSONObject().put("action", "confirm").put("taskId", task.getName())
+                    .put("expectedRevision", proposal.getJSONObject("binding").getLong("revision"));
             if (override != null) confirm.put("permissionMode", override);
             try {
                 events.control(new JSONObject(confirm.toString()).put("permissionMode", "full"));

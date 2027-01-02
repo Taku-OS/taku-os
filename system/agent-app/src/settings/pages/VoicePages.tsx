@@ -3,6 +3,7 @@ import {AppState} from 'react-native';
 import {ListGroup, ListRow, SkeletonRow} from '../../design-system';
 import {hasSettingsText, type SettingsText, type SettingsTextKey} from '../../i18n/settings';
 import {Note, NotedGroup, Page, SelectSheet, useOperation, useSettings, type SelectOption} from '../kit';
+import type {DeviceGateway} from '../../native/deviceSettings';
 import {useGatewayRead} from '../hooks';
 import {createReadQueue, type ReadQueue} from '../readQueue';
 import {readingLanguages} from '../model';
@@ -36,8 +37,11 @@ export function label(t: SettingsText, key: string, fallback: string): string {
   return hasSettingsText(key) ? t(key as SettingsTextKey) : fallback;
 }
 
-/** Taku Audio's settings for one page: read on open and on return, changed one request at a time. */
-export function useAudio(followWake = false) {
+/** Each gateway's change still being saved, so a page opened meanwhile (Back right after a choice) reads what it saved. */
+const saving = new WeakMap<DeviceGateway, Promise<unknown>>();
+
+/** Taku Audio's settings for one page: read on open and on return, and while open with [followChanges]; changed one request at a time. */
+export function useAudio(followChanges = false) {
   const {device, t, toast} = useSettings();
   const [snapshot, setSnapshot] = useState<AudioSnapshot | null>(null);
   const [failed, setFailed] = useState(false);
@@ -47,15 +51,19 @@ export function useAudio(followWake = false) {
   const read = useCallback(() => { void queue.current?.read(); }, []);
   useEffect(() => {
     mounted.current = true;
-    const reads = createReadQueue(() => device.audio<AudioSnapshot>({action: 'read'}), outcome => {
+    const reads = createReadQueue(async () => {
+      await saving.get(device);
+      if (queue.current !== reads) throw new Error('unmounted');
+      return device.audio<AudioSnapshot>({action: 'read'});
+    }, outcome => {
       if ('value' in outcome) { setSnapshot(outcome.value); setFailed(false); }
       else setFailed(true);
     });
     queue.current = reads;
     read();
     const subscription = AppState.addEventListener('change', state => { if (state === 'active') read(); });
-    // The wake notification and Agent can change this page's controls without a foreground transition.
-    const timer = followWake ? setInterval(() => {
+    // The wake notification and Agent can change these settings without a foreground transition.
+    const timer = followChanges ? setInterval(() => {
       if (AppState.currentState === 'active') void reads.poll();
     }, 3000) : undefined;
     return () => {
@@ -65,9 +73,11 @@ export function useAudio(followWake = false) {
       subscription.remove();
       if (timer !== undefined) clearInterval(timer);
     };
-  }, [device, followWake, read]);
+  }, [device, followChanges, read]);
   const apply = (request: Record<string, unknown>, done?: string) => void run(async () => {
-    const next = await device.audio<AudioSnapshot>(request);
+    const change = device.audio<AudioSnapshot>(request);
+    saving.set(device, change.catch(() => undefined));
+    const next = await change;
     if (mounted.current) { queue.current?.invalidate(); setSnapshot(next); setFailed(false); }
     if (done) toast(done);
   }, problem => audioFailure(problem, t));
@@ -91,10 +101,10 @@ function liveKey(snapshot: AudioSnapshot, id: string): boolean {
  * Settings › Voice (what the Taku Audio app was): voice AI and the microphone, Live Talk, "Hey
  * Taku", the voice features and the default translation model. Keys are in Account › API keys.
  */
-export function VoicePage({params = {}}: {params?: Record<string, string>}) {
+export function VoicePage() {
   const {t, push, device, toast} = useSettings();
   const {snapshot, failed, busy, apply, read} = useAudio(true);
-  const [sheet, setSheet] = useState<'live' | 'model' | null>(params.picker === 'live' ? 'live' : null);
+  const [choosingModel, setChoosingModel] = useState(false);
   const [permissions, setPermissions] = useState(device.permissions);
   useEffect(() => {
     const subscription = AppState.addEventListener('change', state => { if (state === 'active') setPermissions(device.permissions()); });
@@ -115,10 +125,6 @@ export function VoicePage({params = {}}: {params?: Record<string, string>}) {
     // Settings is in front, so Android lets the engine start listening now.
     setTimeout(() => { void device.ensureWake().catch(() => undefined); setTimeout(read, 1500); }, 300);
   };
-  const liveOptions: SelectOption[] = liveProviders.map(id => ({
-    key: id, label: providerName(t, id), note: liveKey(snapshot, id) ? label(t, `live.${id}.note`, '') : t('liveKeyMissing'),
-    selected: snapshot.live.profileId === id, onSelect: () => apply({action: 'selectLiveProvider', profileId: id}),
-  }));
   const falModel = snapshot.fal.models.find(model => model.id === snapshot.fal.model);
   return <Page title={t('voice')}>
     <NotedGroup title={t('groupVoiceAi')} note={!snapshot.enabled ? t('voicePausedBySystem') : undefined}>
@@ -134,7 +140,7 @@ export function VoicePage({params = {}}: {params?: Record<string, string>}) {
       <ListRow label={t('liveProvider')} value={providerName(t, snapshot.live.profileId)} disabled={busy || !on}
         note={liveKey(snapshot, snapshot.live.profileId) ? t('liveProviderNote') : t('liveKeyMissing')}
         noteTone={liveKey(snapshot, snapshot.live.profileId) ? 'secondary' : 'destructive'}
-        onPress={() => setSheet('live')} />
+        onPress={() => push({name: 'liveProvider'})} />
       <ListRow label={t('manageVoiceKeys')} onPress={() => push({name: 'account', params: {from: 'voice',
         key: snapshot.live.profileId === 'fal-grok' ? 'fal' : snapshot.live.profileId === 'moss-live' ? 'moss' : 'gemini'}})} />
       <ListRow type="toggle" label={t('lockedReads')} note={t('lockedReadsNote')} selected={snapshot.live.allowLockedReads} disabled={busy || !on}
@@ -160,12 +166,30 @@ export function VoicePage({params = {}}: {params?: Record<string, string>}) {
     <NotedGroup title={t('groupTranslationDefaults')} note={t('keysInAccount')}>
       <ListRow label={t('defaultModel')} note={snapshot.fal.configured ? t('defaultModelNote') : t('falKeyNeeded')}
         value={falModel?.name ?? snapshot.fal.model} disabled={busy || !on || !snapshot.fal.configured || !snapshot.fal.models.length}
-        onPress={() => setSheet('model')} />
+        onPress={() => setChoosingModel(true)} />
     </NotedGroup>
-    <SelectSheet visible={sheet === 'live'} title={t('liveProvider')} options={liveOptions} onClose={() => setSheet(null)} />
-    <SelectSheet visible={sheet === 'model'} title={t('defaultModel')} onClose={() => setSheet(null)}
+    <SelectSheet visible={choosingModel} title={t('defaultModel')} onClose={() => setChoosingModel(false)}
       options={snapshot.fal.models.map(model => ({key: model.id, label: model.name, selected: model.id === snapshot.fal.model,
         onSelect: () => apply({action: 'selectFalModel', model: model.id})}))} />
+  </Page>;
+}
+
+/** Settings › Voice › Provider: the service Live Talk runs on. One without its key can still be chosen; the key is added in Account. */
+export function LiveProviderPage() {
+  const {t} = useSettings();
+  const {snapshot, failed, busy, apply} = useAudio(true);
+  if (!snapshot) return <Page title={t('liveProvider')}><ListGroup>{failed ? <ListRow type="info" label={t('featureUnavailable')} /> : liveProviders.map(id => <SkeletonRow key={id} note />)}</ListGroup></Page>;
+  return <Page title={t('liveProvider')}>
+    <ListGroup>
+      {liveProviders.map(id => {
+        const selected = snapshot.live.profileId === id;
+        const hasKey = liveKey(snapshot, id);
+        // A missing key is a problem only for the provider in use, as on the Voice page.
+        return <ListRow key={id} type="select" label={providerName(t, id)} note={hasKey ? label(t, `live.${id}.note`, '') : t('liveKeyMissing')}
+          noteTone={selected && !hasKey ? 'destructive' : 'secondary'} selected={selected} disabled={busy}
+          onPress={() => { if (!selected) apply({action: 'selectLiveProvider', profileId: id}); }} />;
+      })}
+    </ListGroup>
   </Page>;
 }
 

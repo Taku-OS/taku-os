@@ -24,7 +24,7 @@ final class Organizer {
    long before=s.usageTotal();
    boolean ok=false;
    try{graph(s,now);if(graphOnly){state=c.getString(R.string.organize_done);return;}board(s,now);profile(s,now);s.organized(gen);s.organizeRun(before,System.currentTimeMillis());state=c.getString(R.string.organize_done);ok=true;}
-   catch(Exception e){state=c.getString(R.string.organize_failed,String.valueOf(e.getMessage()));s.prefs.edit().putLong("organizeFailedAt",System.currentTimeMillis()).apply();android.util.Log.w("TakuMemory","Organization interrupted",e);}finally{running=false;s.changed();}
+   catch(Exception e){state=c.getString(R.string.organize_failed,org.agentos.notebook.LibraryAccess.reason(e));s.prefs.edit().putLong("organizeFailedAt",System.currentTimeMillis()).apply();android.util.Log.w("TakuMemory","Organization interrupted: "+org.agentos.notebook.LibraryAccess.code(e));}finally{running=false;s.changed();}
    if(ok)Proactive.afterOrganize(c,s,now);   // After evening organization: bedtime reminder, disabled by default, once nightly.
   },"memory-organizer").start();
   return true;
@@ -114,7 +114,7 @@ final class Organizer {
  static synchronized boolean startProfile(Context c,long asOf){
   if(running)return false;running=true;state=c.getString(R.string.organize_card_busy);
   new Thread(()->{MemoryStore s=MemoryStore.get(c);try{profile(s,asOf>0?asOf:System.currentTimeMillis());state=c.getString(R.string.organize_done);}
-   catch(Exception e){state=c.getString(R.string.organize_failed,String.valueOf(e.getMessage()));android.util.Log.w("TakuMemory","Organization interrupted",e);}finally{running=false;s.changed();}},"memory-profile").start();
+   catch(Exception e){state=c.getString(R.string.organize_failed,org.agentos.notebook.LibraryAccess.reason(e));android.util.Log.w("TakuMemory","Organization interrupted: "+org.agentos.notebook.LibraryAccess.code(e));}finally{running=false;s.changed();}},"memory-profile").start();
   return true;
  }
  static void profile(MemoryStore s,long now)throws Exception{

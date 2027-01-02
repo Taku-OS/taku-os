@@ -36,9 +36,9 @@ final class PersonalLibrary {
         } catch (java.io.IOException unavailable) {
             result.put("saved", new JSONArray()).put("savedAvailable", false);
         }
-        synchronized(memory){
+        synchronized(memory){ return memory.withCurrentGrants(()->{
             memory.prune();
-            boolean enabled=memory.prefs.getBoolean("queryEnabled",false);
+            boolean enabled=memory.granted("queryEnabled");
             boolean shared=memory.explicit.shared();
             result.put("memoryScope",enabled?"all_authorized":shared?"shared_only":"disabled");
             JSONArray items=new JSONArray();
@@ -49,7 +49,7 @@ final class PersonalLibrary {
             }
             if (!memory.explicit.notesAvailable()) result.put("noteEvidenceAvailable", false);
             return result.put("memories",items);
-        }
+        }); }
     }
 
     static String normalized(String text) {
@@ -59,17 +59,39 @@ final class PersonalLibrary {
     JSONObject excerpt(JSONObject request,boolean local)throws Exception{
         synchronized(memory){
             memory.prune();
-            String id=request.getString("noteId");
-            int revision=request.getInt("noteRevision");
             String quote = normalized(request.getString("text"));
             String operation = request.getString("operationId");
-            boolean allow = !local || request.getBoolean("allowUse");
-            return notebook.withCurrentNote(id, revision, item -> {
-                if (!normalized(item.summary).contains(quote) && !normalized(item.title).contains(quote))
-                    throw new IllegalArgumentException("NOTE_EXCERPT_REQUIRED");
-                return memory.explicit.excerpt(operation, quote, allow, new ExplicitMemory.Note(id, revision), !local);
+            boolean allow = !local || request.optBoolean("allowUse", true);
+            var details = memory.explicit.details(request, new JSONObject());
+            if (request.has("captureId")) {
+                JSONObject record = capture(request.getString("captureId"), request.getInt("captureRevision"), local);
+                String text = record.optString("lines").isEmpty() ? record.getString("text") : memory.fullText(record.getString("lines"));
+                requireQuote(quote, record.optString("title"), record.optString("head"), text);
+                return memory.explicit.excerpt(operation, quote, allow, new ExplicitMemory.Note(record.getString("id"),
+                        record.getInt("revision"), ExplicitMemory.CAPTURE, 0), record.optString("title"), details, !local);
+            }
+            String id=request.getString("noteId");
+            int revision=request.getInt("noteRevision");
+            return notebook.withCurrentNote(id, revision, (item, removals) -> {
+                requireQuote(quote, item.summary, item.title, item.description, item.originalText);
+                return memory.explicit.excerpt(operation, quote, allow, new ExplicitMemory.Note(id, revision, item.kind, removals),
+                        item.title, details, !local);
             });
         }
+    }
+
+    /** The automatic record an excerpt is taken from, at the version the user saw. The Agent reaches only records it may read. */
+    private JSONObject capture(String id,int revision,boolean local)throws Exception{
+        // A record the user has had forgotten is refused here, as it is in every other reading the Agent makes.
+        JSONObject record=local?memory.read(id,false)
+                :memory.withGrant("queryEnabled",()->memory.read(memory.readAny(id,false).getString("id"),false));
+        if(record.getInt("revision")!=revision)throw new IllegalStateException("NOTE_CHANGED");
+        return record;
+    }
+
+    private static void requireQuote(String quote,String... texts){
+        if(quote.isEmpty() || java.util.Arrays.stream(texts).noneMatch(text->normalized(text).contains(quote)))
+            throw new IllegalArgumentException("NOTE_EXCERPT_REQUIRED");
     }
 
     JSONObject write(JSONObject request)throws Exception{
@@ -85,16 +107,26 @@ final class PersonalLibrary {
             for(String key:List.of("summary","sourceUrl"))if(request.has(key))note.put(key,request.getString(key));
             return ("create".equals(op)?notebook.saveNote(note):notebook.updateNote(request.getString("id"),request.getInt("revision"),note)).toJson();
         }
+        if("capture".equals(kind)){
+            if(!"delete".equals(op))throw new IllegalArgumentException("INVALID_LIBRARY_ACTION");
+            String id=request.getString("id");
+            memory.delete(id);
+            return new JSONObject().put("id",id).put("deleted",true).put("restorableMs",MemoryStore.UNDO_MS);
+        }
         if(!"memory".equals(kind))throw new IllegalArgumentException("INVALID_LIBRARY_KIND");
         synchronized(memory){
-            if(request.has("noteId") || request.has("noteRevision")){
+            if(request.has("noteId") || request.has("noteRevision") || request.has("captureId") || request.has("captureRevision")){
                 if(!"create".equals(op))throw new IllegalArgumentException("INVALID_LIBRARY_ACTION");
                 return excerpt(request,false);
             }
             if("create".equals(op))return memory.explicitAction("agentSave",request,false);
+            boolean describe="edit".equals(op) && !request.has("text") && ExplicitMemory.Details.in(request);
             JSONObject change=new JSONObject().put("id",request.getString("id")).put("revision",request.getInt("revision"))
-                    .put("action","delete".equals(op)?"forget":"edit");
-            if("edit".equals(op))change.put("text",request.getString("text")).put("editor","agent");
+                    .put("action","delete".equals(op)?"forget":describe?"describe":"edit");
+            if("edit".equals(op)){
+                for(String key:List.of("category","image"))if(request.has(key))change.put(key,request.getString(key));
+                if(!describe)change.put("text",request.getString("text")).put("editor","agent");
+            }
             return memory.explicitAction("explicitManage",change,false);
         }
     }

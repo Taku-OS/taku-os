@@ -72,7 +72,7 @@ final class PhoneFoodDelivery {
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
                 try (CleanupWork.Held ignored = NativeBridge.lock()) {
                     if (!NativeBridge.phoneTurnActive(call)) throw FoodDeliveryTool.invalid("TURN_STOPPED");
-                    if ("readOnly".equals(NativeBridge.phonePermission(call.optString("threadId"))))
+                    if ("readOnly".equals(NativeBridge.callPermission(call)))
                         throw FoodDeliveryTool.invalid("READ_ONLY");
                 }
                 WorkspacePolicy.requireAppAllowed(pkg);

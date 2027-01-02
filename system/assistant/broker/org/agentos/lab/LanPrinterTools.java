@@ -55,7 +55,7 @@ final class LanPrinterTools {
                         + "addressed by the private IPv4 address and port the user gives. A file to send is a chat attachment of this "
                         + "conversation or a file saved inside the workspace directory probe and status return; the shared "
                         + "/data/local/agentos/work and /data/local/agentos/tmp are refused.")
-                .put("tools", tools);
+                .put("tools", PhoneConfirmation.revisable(tools, java.util.Set.of("upload", "print", "cancel")));
     }
 
     private static JSONObject target() throws Exception {

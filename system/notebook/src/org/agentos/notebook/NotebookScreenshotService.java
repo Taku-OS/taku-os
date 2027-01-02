@@ -96,6 +96,7 @@ public final class NotebookScreenshotService extends AccessibilityService {
         super.onServiceConnected();
         active = this;
         settings(this).registerOnSharedPreferenceChangeListener(settingsListener);
+        LibraryAccess.onLock(this, FORGET_SCREEN);
         updateObserver();
     }
 
@@ -133,6 +134,16 @@ public final class NotebookScreenshotService extends AccessibilityService {
         super.onDestroy();
     }
 
+    private static final Runnable FORGET_SCREEN = () -> {
+        var service = active;
+        if (service != null) service.clearSources();
+    };
+
+    /** Between the screen turning off and the keyguard appearing nothing may be collected again either. */
+    private boolean mayReadScreen() {
+        return sampling && getSystemService(PowerManager.class).isInteractive() && LibraryAccess.readable(this);
+    }
+
     private void clearSources() {
         sources.clear();
         main.removeCallbacks(sampleWindow);
@@ -151,6 +162,7 @@ public final class NotebookScreenshotService extends AccessibilityService {
     }
 
     private void rememberSource(long at) {
+        if (!mayReadScreen()) return;
         ScreenSource source = ScreenSource.read(this, false);
         if (source == ScreenSource.UNKNOWN) return;
         SourceChange latest = sources.peekLast();
@@ -164,6 +176,7 @@ public final class NotebookScreenshotService extends AccessibilityService {
     }
 
     private ScreenSource sourceFor(long capturedAt) {
+        if (!mayReadScreen()) return ScreenSource.UNKNOWN;
         if (main.hasCallbacks(sampleWindow)) {
             main.removeCallbacks(sampleWindow);
             sampleWindow.run();
@@ -185,11 +198,21 @@ public final class NotebookScreenshotService extends AccessibilityService {
     }
 
     private void sampleXSource() {
-        if (!sampling) return;
-        ScreenSource source = ScreenSource.read(this, false, true);
-        if ("com.twitter.android".equals(source.packageName()) && source.windowId() == lastXChangedWindow) {
-            lastXSnapshot = new SourceChange(System.currentTimeMillis(), source);
-        }
+        int window = lastXChangedWindow;
+        long changedAt = lastXChangedAt;
+        if (!mayReadScreen() || window == -1) return;
+        // The platform refuses to capture a protected window, so this is the test for one. The pixels are dropped unseen.
+        takeScreenshotOfWindow(window, getMainExecutor(), new TakeScreenshotCallback() {
+            @Override public void onSuccess(ScreenshotResult shot) {
+                shot.getHardwareBuffer().close();
+                if (!mayReadScreen() || window != lastXChangedWindow || changedAt != lastXChangedAt) return;
+                ScreenSource source = ScreenSource.read(NotebookScreenshotService.this, false, true);
+                if ("com.twitter.android".equals(source.packageName()) && source.windowId() == window)
+                    lastXSnapshot = new SourceChange(System.currentTimeMillis(), source);
+            }
+
+            @Override public void onFailure(int code) { }
+        });
     }
 
     private static String screenshotSourceLabel(String packageName) {
@@ -236,7 +259,10 @@ public final class NotebookScreenshotService extends AccessibilityService {
             return IMAGES.start(plan.getInt("callerUid"), plan.getString("selectionId"),
                     at + 60_000 - System.currentTimeMillis(), action, prompt -> {
                 String image = new NotebookAnalysis(context).encodeScreenshot(uri);
-                return new org.agentos.ai.AiClient(context).image(prompt, image).getString("text");
+                LibraryAccess.require(context);
+                String text = new org.agentos.ai.AiClient(context).image(prompt, image).getString("text");
+                LibraryAccess.require(context);
+                return text;
             });
         }
         ScreenSource source = source(pkg, label, action.sourceUrl(), at);
@@ -250,7 +276,7 @@ public final class NotebookScreenshotService extends AccessibilityService {
                 else NotebookArrivalIntent.prepare(context, saved);
                 NotebookSourceJob.onSave(context, saved);
             } catch (RuntimeException unavailable) {
-                Log.w(TAG, "Post-save background work unavailable", unavailable);
+                Log.w(TAG, "Post-save background work unavailable: " + LibraryAccess.code(unavailable));
             }
             return new JSONObject().put("note", saved.toJson());
         }

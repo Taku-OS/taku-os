@@ -232,7 +232,7 @@ final class DiningBookingInput {
             if (!new File(directory, "ready").isFile() || new File(directory, "done").exists()
                     || new File(directory, "cancel").exists())
                 throw error("BOOKING_EXECUTION_CHANGED");
-            if (!"full".equals(NativeBridge.phonePermissions.getOrDefault(thread, "full"))
+            if (!"full".equals(NativeBridge.phonePermission(thread))
                     || !"full".equals(task.optString("permissionMode", "full")))
                 throw error("BOOKING_PERMISSION_DENIED");
         }

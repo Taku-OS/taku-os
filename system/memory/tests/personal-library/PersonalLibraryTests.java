@@ -50,7 +50,7 @@ public final class PersonalLibraryTests extends Instrumentation {
         int revision = note.revision;
         try {
             synchronized(memory) {
-                catalog.withCurrentNote(note.id, note.revision, current -> {
+                catalog.withCurrentNote(note.id, note.revision, (current, removals) -> {
                     editor.start();
                     long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(2);
                     while(editor.getState()!=Thread.State.BLOCKED && !change.isDone() && System.nanoTime()<until)
@@ -176,7 +176,7 @@ public final class PersonalLibraryTests extends Instrumentation {
             var busy = catalog.saveNote(new JSONObject().put("title",prefix+"busy"));
             try {
                 CountDownLatch reading = new CountDownLatch(1), release = new CountDownLatch(1);
-                Future<?> read = a.io.submit(() -> catalog.withCurrentNote(busy.id,busy.revision, row -> {
+                Future<?> read = a.io.submit(() -> catalog.withCurrentNote(busy.id,busy.revision, (row, removals) -> {
                     reading.countDown();
                     return release.await(5,TimeUnit.SECONDS);
                 }));

@@ -10,13 +10,14 @@ import {AssistantBubble, ComposerGlassRim, QuickStarts} from '../chat/ChatSurfac
 import {useLiveTalk} from '../chat/useLiveTalk';
 import {liveProviderTarget, liveToastForError, liveVideoErrorToast, type LiveToastInfo} from '../chat/liveVideo';
 import {LiveCallScreen} from '../chat/LiveCallScreen';
+import {LiveEventPrompt} from '../chat/LiveEventPrompt';
 import {FLOATING_CARD_HEIGHT, LiveFloatingCard, floatingCardGlass} from '../chat/LiveFloatingCard';
 import {LiveToast, type LiveToastPayload} from '../chat/LiveToast';
 import {LiveCallDetailSheet, LiveCallRecordRow} from '../chat/LiveCallRecord';
 import * as Haptics from 'expo-haptics';
 import {containsChinese, layout} from '../theme';
 import {languageFor, textFor, type Language, type TextKey} from '../i18n';
-import {projectWorkspaces, sentImageId, type Json, type LiveCallRecord, type MessagePart, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
+import {finishedEventCalls, projectWorkspaces, sentImageId, type Json, type LiveCallRecord, type MessagePart, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
 import {Icon, IconButton} from './Icon';
 import {createChatPresentation, type ChatMessageBlock} from '../model/chatPresentation';
 import {serviceConfirm} from '../model/serviceConfirm';
@@ -70,7 +71,7 @@ import {isMainConversation, partitionThreads, threadOf, type SettleTaskThread} f
 import {DRAWER_TASKS, STRIP_TASKS, pinnedTasks, taskCards, taskQuote, type TaskState} from '../model/taskStatus';
 import {useTaskStatuses} from '../hooks/useTaskStatuses';
 import {useProactiveProposals} from '../hooks/useProactiveProposals';
-import {proposalsFor} from '../model/proactiveEvents';
+import {needsAnswer, proposalsFor} from '../model/proactiveEvents';
 import {sheetSpace, type ImeGeometry} from '../model/sheetGeometry';
 import {emptyPreview, PREVIEW_FRESH_MS, PREVIEW_LOAD_TIMEOUT_MS, PREVIEW_REFRESH_MS, previewReducer} from '../model/preview';
 import {rowDemand, sameBand, visibleBand, type CardDemand, type RowBand} from '../chat/cardDemand';
@@ -609,10 +610,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const pinned = useMemo(() => pinnedTasks(taskThreads, tasks.board), [taskThreads, tasks.board]);
   // A followed Task that stops working may have left an unread reply: its card needs the list's word.
   // So does TAKU followed from a Task's page, once the turn the list saw working has ended.
-  const finishedTasks = followedTasks.filter(id => ['done', 'failed'].includes(tasks.board.states[id]?.status ?? '')
+  const finishedTasks = followedTasks.filter(id => tasks.board.states[id]?.atWork === false
     && (id !== mainThread?.id || !isMainChat && !!mainThread.working)).join(',');
-  // What the event bus proposes: read while a conversation is on screen, like the Task statuses.
-  const proactive = useProactiveProposals(visible && !props.loading);
   const {onOpenHistory, onStartMainAfresh} = props;
   // TAKU may start or finish a Task during its own turn, and anything may have while the chat was
   // away or on a Task's page: read the Task list again when a TAKU turn ends, when the chat returns
@@ -634,6 +633,12 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     params: {section: 'requests', ...(sessionId ? {threadId: sessionId} : {}), ...(requestKey ? {requestKey} : {})}});
   const live = useLiveTalk(props.draftSessionId, props.loading, props.onSelectThread, props.onBeforeTaskCall,
     props.conversationKey, props.onLiveThread);
+  // What the event bus holds for the user: read while a conversation is on screen, like the Task statuses.
+  // A call keeps the conversation at work for its whole length, so what ended within it is told apart here.
+  const eventCalls = useMemo(() => finishedEventCalls(props.session?.blocks ?? []), [props.session?.blocks]);
+  const callTasks = live.state?.tasks ?? (live.state?.task ? [live.state.task] : []);
+  const proactive = useProactiveProposals(visible && !props.loading, live.open || !!props.session?.running,
+    [sessionId, eventCalls, ...callTasks.map(task => `${task.taskId}:${task.state}`)].join(' '));
   const pendingSubmission = props.pendingSubmission?.threadId === props.draftSessionId ? props.pendingSubmission : null;
   const viewKey = `${props.conversationKey ?? sessionId}/chat`;
   // Entering Panel editing follows the latest turn, so Taku's question and its suggestions show above
@@ -750,11 +755,18 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   };
   const cards = onMainPage ? taskCards(taskThreads, tasks.board, {allowOnce: t('allowOnce'), decline: t('decline')}) : [];
   // Proposals show on the page of the conversation they would wake; TAKU's own page gathers them all.
-  const proposals = useMemo(() => live.active ? [] : proposalsFor(proactive.board.views, {threadId: sessionId, main: isMainChat}),
-    [live.active, proactive.board.views, sessionId, isMainChat]);
+  const proposals = useMemo(() => proposalsFor(proactive.board.views, {threadId: sessionId, main: isMainChat}),
+    [proactive.board.views, sessionId, isMainChat]);
+  // A call goes on over any page, so it carries every conversation's questions. The floating call leaves
+  // the page in view, so it leaves out those the page already shows.
+  const livePrompts = useMemo(() => live.open ? proposalsFor(proactive.board.views, {threadId: '', main: true})
+    .filter(view => needsAnswer(view) && !(live.floating && proposals.includes(view))) : [],
+  [live.open, live.floating, proactive.board.views, proposals]);
+  const [livePromptHeight, setLivePromptHeight] = useState(0);
+  const [livePromptId, setLivePromptId] = useState('');
   // Their times ("Starts in 12 min", a fold's end) follow the clock while any is shown.
   const [proposalClock, setProposalClock] = useState(() => Date.now());
-  const showsProposals = proposals.length > 0;
+  const showsProposals = proposals.length > 0 || livePrompts.length > 0;
   useEffect(() => {
     if (!showsProposals) return;
     const timer = setInterval(() => setProposalClock(Date.now()), 30_000);
@@ -764,7 +776,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const contentTop = headerBottom + (stripShown ? chatMetrics.strip : 0);
   // The conversation starts under the banner at whatever height it has, never beneath it.
   // The floating Live call card covers the list's top; the first message starts below it.
-  const listTopPadding = contentTop + (banner ? Math.max(errorHeight, 56) : 0) + (live.floating ? FLOATING_CARD_HEIGHT + 8 : 0);
+  const listTopPadding = contentTop + (banner ? Math.max(errorHeight, 56) : 0) + (live.floating ? FLOATING_CARD_HEIGHT + 8 + (livePrompts.length > 0 ? livePromptHeight + 8 : 0) : 0);
   // Layout effects run before the passive effect that binds a sent message and before its rAF re-pin.
   useLayoutEffect(() => { pinGeometry.current = {blocks: visibleBlocks, topPadding: listTopPadding}; }, [visibleBlocks, listTopPadding]);
   const pinnedTurn = useMemo(() => findPinnedTurn(visibleBlocks, scrollState.anchor), [visibleBlocks, scrollState.anchor]);
@@ -1126,6 +1138,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // the "+" menu, which takes the backdrop while it is open.
   // The Live call card floats just under the title row (the Duo call card's place).
   const floatingCardTop = headerBottom + 8;
+  const livePrompt = <LiveEventPrompt views={livePrompts} shownId={livePromptId} onShow={setLivePromptId} now={proposalClock} language={language}
+    onConfirm={(shown, reach) => { void proactive.confirm(shown, reach); }} onDecline={shown => { void proactive.decline(shown); }} onClear={proactive.dismiss}/>;
   const composerGlass = useMemo(() => stackFrame && composerFrame ? {x: stackFrame.x + composerFrame.x, y: stackFrame.y + composerFrame.y,
     width: composerFrame.width, height: composerFrame.height, radius: !composerStacked && multilineComposer ? 24 : 32, sigma: chatBlur.glassSigma} : null,
   [stackFrame, composerFrame, composerStacked, multilineComposer]);
@@ -1310,11 +1324,11 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       {proposals.map(view => {
         const own = view.threadId === sessionId;
         const thread = own ? undefined : props.threads?.find(item => item.id === view.threadId);
-        return <ProposalCard key={view.taskId} language={language} view={view} now={Math.max(proposalClock, view.createdAt)}
+        return <ProposalCard key={view.id} language={language} view={view} now={Math.max(proposalClock, view.createdAt)}
           conversation={own ? '' : view.threadId === resolvedPrimaryId ? chatTitle : thread?.title || ct('task')}
-          onConfirm={() => proactive.confirm(view.taskId)} onDismiss={() => proactive.decline(view.taskId)}
-          onLater={() => { const folded = proactive.snooze(view.taskId); if (folded) setProposalClock(Date.now()); return folded; }}
-          onShow={() => proactive.show(view.taskId)} onClear={() => proactive.dismiss(view.taskId)}
+          onConfirm={reach => proactive.confirm(view, reach)} onDismiss={() => proactive.decline(view)}
+          onLater={() => { const folded = proactive.snooze(view.id); if (folded) setProposalClock(Date.now()); return folded; }}
+          onShow={() => proactive.show(view.id)} onClear={() => proactive.dismiss(view.id)}
           onView={own || !thread ? undefined : () => selectTaskThread(view.threadId)}
           onManage={() => router.push('/proactive-events')}/>;
       })}
@@ -1326,7 +1340,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
             onAnswer={answer} onOpenRequest={() => openRequests(question.key)}/>;
       })}
       {!!props.session?.nativeOnlyRequests && <NativeRequestsCard language={language} onOpen={() => openRequests()}/>}
-      {taskFailure && <FailedTaskCard key={taskFailure.taskId} failure={taskFailure} language={language} busy={composerHeld} draftReady={draftReady} onRestore={props.onRestoreFailedTask} onDismiss={props.onDismissFailedTask}
+      {/* A scheduled run says why it stopped on its own card. */}
+      {taskFailure && !proposals.some(view => view.id === taskFailure.taskId && view.reason) && <FailedTaskCard key={taskFailure.taskId} failure={taskFailure} language={language} busy={composerHeld} draftReady={draftReady} onRestore={props.onRestoreFailedTask} onDismiss={props.onDismissFailedTask}
         afresh={isMainChat && sessionId && onStartMainAfresh ? {label: ct('continueAfresh'), hint: ct('continueAfreshHint'), run: () => onStartMainAfresh(taskFailure.prompt, taskFailure.taskId)} : undefined}/>}
       {props.recovery.map(entry => <View key={entry.id} style={styles.pendingSubmission}>
         {!!entry.text && <OriginalRequestPreview text={entry.text} language={language}/>}
@@ -1401,8 +1416,11 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         onHangup={live.stop}
       />
     )}
+    {live.floating && voice && livePrompts.length > 0 && <View style={[styles.livePrompt, {top: floatingCardTop + FLOATING_CARD_HEIGHT + 8}]} pointerEvents="box-none"
+      onLayout={event => setLivePromptHeight(Math.round(event.nativeEvent.layout.height))}>{livePrompt}</View>}
     {live.fullscreen && voice ? (
       <LiveCallScreen
+        prompt={livePrompts.length > 0 ? livePrompt : null}
         voice={voice}
         language={language}
         insetTop={insets.top}
@@ -1509,7 +1527,8 @@ const styles = themedStyles(() => StyleSheet.create({
   modalHeader: {minHeight: 56, paddingLeft: layout.gutter, paddingRight: 4, flexDirection: 'row', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border},
   headerTitle: {flex: 1, minWidth: 0, marginRight: 8}, messages: {paddingHorizontal: chatMetrics.side, gap: chatMetrics.itemGap}, stack: {gap: layout.gap},
   userText: {color: chatColors.userText},
-  replyText: {color: chatColors.textSecondary}, errorBar: {position: 'absolute', left: 0, right: 0, backgroundColor: colors.errorSurface},
+  replyText: {color: chatColors.textSecondary}, livePrompt: {position: 'absolute', left: chatMetrics.side, right: chatMetrics.side, zIndex: 30},
+  errorBar: {position: 'absolute', left: 0, right: 0, backgroundColor: colors.errorSurface},
   empty: {alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24, paddingVertical: 64, gap: 16}, emptyRefresh: {minHeight: 48, justifyContent: 'center', paddingHorizontal: 16},
   // Figma 2-1 bubble: 8 dp padding, 16 dp corners but the bottom-right, Content/100. A short message
   // shrinks to its text as in the frame; a long one uses the width up to a 48 dp left margin

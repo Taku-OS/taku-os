@@ -263,7 +263,7 @@ test('a link to Settings opens its page over Home, Voice pages over Voice, and t
   assert.deepEqual(settingsStack(undefined, undefined), [{name: 'home'}]);
   assert.deepEqual(settingsStack('constructor', undefined), [{name: 'home'}]);
   assert.deepEqual(settingsStack('workspaces', undefined), [{name: 'home'}, {name: 'workspaces'}]);
-  assert.deepEqual(settingsStack('live-provider'), [{name: 'home'}, {name: 'voice', params: {picker: 'live'}}]);
+  assert.deepEqual(settingsStack('live-provider', undefined), [{name: 'home'}, {name: 'voice'}, {name: 'liveProvider'}]);
   for (const key of ['moss', 'gemini', 'fal']) {
     assert.deepEqual(settingsStack('voice-keys', key), [{name: 'home'}, {name: 'account', params: {from: 'voice', key}}]);
   }

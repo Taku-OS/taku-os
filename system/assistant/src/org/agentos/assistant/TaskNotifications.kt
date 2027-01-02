@@ -1,6 +1,7 @@
 package org.agentos.assistant
 
 import android.app.AlarmManager
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -10,6 +11,8 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
+import java.io.IOException
+import org.agentos.lab.SensitiveActionConfirmation
 import org.json.JSONObject
 
 /** Android delivery and reconciliation for brokers that do not broadcast proposal settlement. */
@@ -22,11 +25,21 @@ internal object TaskNotifications {
     private const val THREAD_ID = "threadId"
     private var alarmAt = 0L
 
+    /** The user's tap in Taku's own UI. Letting a turn run takes the unlocked device and a one-time voucher for these exact arguments. */
+    fun eventsFromUi(context: Context, action: String, args: JSONObject): JSONObject {
+        if (!SensitiveActionConfirmation.eventGrant(action, args)) return events(context, action, args)
+        if (context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked != false) throw IOException("USER_LOCKED")
+        TakuAccountTokenServer.ensureStarted(context)
+        val voucher = UiConfirmationVouchers.issue(SensitiveActionConfirmation.eventGrantKey(args), "", "",
+            SensitiveActionConfirmation.eventGrantDecision(action, args))
+        return events(context, action, JSONObject(args.toString()).put("uiVoucher", voucher))
+    }
+
     @JvmStatic
     fun events(context: Context, action: String, input: JSONObject): JSONObject {
         val result = NativeClient.exchange(JSONObject(input.toString()).put("op", "proactiveEvents").put("action", action))
         // Both GUI and open-access use this path. Failure to display must not undo a committed action.
-        if (action in setOf("confirm", "decline", "snooze", "delete", "purge")) {
+        if (action in setOf("confirm", "decline", "snooze", "set", "authorize", "delete", "purge")) {
             try {
                 reconcile(context, input.optString("taskId").takeIf(TaskDetails::validTaskId))
                 if (action == "purge") cancelForThread(context, input.optString("threadId"))

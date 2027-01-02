@@ -18,8 +18,14 @@ import org.json.JSONObject;
 final class NotebookBridge {
     static final String SCHEMA = "taku.notebook.references/1";
     private static final int MAX_REFERENCE_GRANTS = 3;
+    /** Answered by Memory, which reads both stores; everything else belongs to the saved library alone. */
+    private static final Set<String> LIBRARY = Set.of("librarySearch", "libraryWrite", "timeline", "reminders",
+            "libraryRestore", "planImport", "profileSet", "personAllow", "clearCaptures", "configure");
+    /** The Broker's own route to Memory for a grant the user has just confirmed. Only root can take it. */
+    static final String CONFIRMED = "libraryConfirmed";
     private record ReferenceGrant(int user, String id) {}
     private static final Set<ReferenceGrant> granted = new HashSet<>();
+    private static String grantGeneration = "";
 
     private static final class UserChanged extends IOException {
         UserChanged() { super("ANDROID_USER_CHANGED"); }
@@ -32,8 +38,9 @@ final class NotebookBridge {
 
     static JSONObject provider(int user, String method, JSONObject args) throws Exception {
         requireCurrentUser(user);
-        boolean library = method.equals("librarySearch") || method.equals("libraryWrite");
-        String authority = library ? "content://org.agentos.memory.open-access" : "content://org.agentos.notebook";
+        boolean confirmed = CONFIRMED.equals(method), library = confirmed || LIBRARY.contains(method);
+        String authority = confirmed ? "content://org.agentos.memory"
+                : library ? "content://org.agentos.memory.open-access" : "content://org.agentos.notebook";
         String output = TaskBroker.command("/system/bin/timeout", "10", "/system/bin/content", "call",
                 "--user", Integer.toString(user), "--uri", authority,
                 "--method", method, "--arg", args.toString()).trim();
@@ -135,6 +142,18 @@ final class NotebookBridge {
         }
     }
 
+    /** Locking the phone withdraws every image grant. The library names their current generation; an older one is forgotten. */
+    private static boolean grantsAvailable(int user) throws Exception {
+        JSONObject state = provider(user, "lockStatus", new JSONObject());
+        if (state.getBoolean("locked")) return false;
+        String generation = user + ":" + state.getString("imageGrants");
+        synchronized (granted) {
+            if (!generation.equals(grantGeneration)) granted.clear();
+            grantGeneration = generation;
+        }
+        return true;
+    }
+
     /** Re-establish image grants for native history on the background refresh worker. */
     static void refreshReferenceGrants(JSONArray turns, boolean newestFirst) {
         Integer user = null;
@@ -158,7 +177,10 @@ final class NotebookBridge {
                     if (!SCHEMA.equals(payload.optString("schema"))) continue;
                     JSONArray refs = payload.getJSONArray("items");
                     if (refs.length() == 0) continue;
-                    if (user == null) user = PhoneAppCatalog.currentUser();
+                    if (user == null) {
+                        user = PhoneAppCatalog.currentUser();
+                        if (!grantsAvailable(user)) return;
+                    }
                     boolean hasOwner = payload.has("androidUserId");
                     if (hasOwner && payload.optInt("androidUserId", -1) != user) continue;
                     for (int r = 0; r < refs.length() && remaining > 0; r++) {

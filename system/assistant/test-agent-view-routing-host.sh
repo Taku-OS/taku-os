@@ -19,6 +19,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/TravelPlan.java \
  system/assistant/broker/org/agentos/lab/TravelPlanBridge.java \
  system/assistant/broker/org/agentos/lab/MemoryChoice.java \
+ system/assistant/broker/org/agentos/lab/LibraryChanges.java \
  system/assistant/broker/org/agentos/lab/ComposerInput.java \
  system/assistant/broker/org/agentos/lab/GeneratedFiles.java \
  system/assistant/broker/org/agentos/lab/TurnMedia.java \
@@ -46,7 +47,6 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/MediaBridge.java \
  system/assistant/broker/org/agentos/lab/WeatherBridge.java \
  system/assistant/broker/org/agentos/lab/RecorderBridge.java \
- system/assistant/broker/org/agentos/lab/{P3CapabilityBridge,CalculatorBridge,UpdaterBridge,BackupBridge,AppsBridge}.java \
  system/assistant/broker/org/agentos/lab/{QuickActionsBridge,QuickActionsCapture}.java \
  system/assistant/src/org/agentos/assistant/QuickActionsLogic.java \
  system/assistant/broker/org/agentos/lab/CameraBridge.java \
@@ -69,6 +69,11 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/ProactiveEventBus.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventContext.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventJobs.java \
+ system/assistant/broker/org/agentos/lab/EventExecutionScope.java \
+ system/assistant/broker/org/agentos/lab/EventOutcome.java \
+ system/assistant/broker/org/agentos/lab/EventReach.java \
+ system/assistant/broker/org/agentos/lab/WakeState.java \
+ system/assistant/broker/org/agentos/lab/EventTurn.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventSources.java \
  system/assistant/broker/org/agentos/lab/ConnectorSafety.java \
  system/assistant/broker/org/agentos/lab/DeviceContextGate.java \

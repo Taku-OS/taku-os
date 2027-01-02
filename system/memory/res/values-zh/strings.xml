@@ -23,7 +23,7 @@
  <string name="decision_off">已停止新邀请比对。</string>
  <string name="decision_ready">已就绪，等待新的邀请。</string>
  <string name="decision_access">开启通知访问</string>
- <string name="decision_access_help">在系统设置中允许 Taku 记忆读取通知，再选择一个来源。</string>
+ <string name="decision_access_help">在系统设置中允许「记忆」读取通知，再选择一个来源。</string>
  <string name="decision_no_plan">暂无可比对的日程，不调用模型。</string>
  <string name="decision_plan_help">直接保存起止时间，允许使用后即可比对新邀请。</string>
  <string name="decision_quota">今日额度已用完，不再发起新判断。</string>
@@ -65,16 +65,18 @@
  <string name="decision_limit">每日判断上限（1–100）</string>
  <string name="personal_recent">最近允许使用的记忆</string>
  <string name="capture_recent">最近的自动记录</string>
- <string name="excerpt_access">勾选后，Taku 可在相关回答中把这段摘录提供给所选模型。原笔记仍可通过收藏工具查找。</string>
- <string name="note_remember">记住摘录</string>
+ <string name="excerpt_access">勾选后，Taku 可在相关回答中把这段摘录提供给所选模型。</string>
+ <string name="note_remember">让 Taku 记住</string>
  <string name="excerpt_from">摘自「%1$s」</string>
- <string name="excerpt_help">保留你想记住的一段连续原文，最多 500 个字符。原笔记修改或删除后，这条摘录会自动移除。</string>
+ <string name="excerpt_help">保留你想记住的一段连续原文，最多 500 个字符。修改原内容不会改变摘录；删除原内容后，Taku 不再使用这条摘录。</string>
  <string name="excerpt_invalid">请保留标题或正文中的一段连续原文。</string>
  <string name="excerpt_length">请将摘录缩短到 500 个字符以内。</string>
  <string name="excerpt_source">笔记摘录</string>
  <string name="agent_excerpt">由 Taku 摘自笔记</string>
- <string name="excerpt_open">查看原笔记</string>
- <string name="excerpt_edit">修改后会作为一条独立记忆保存，之后不再随原笔记移除。</string>
+ <string name="capture_source">记录摘录</string>
+ <string name="agent_capture">由 Taku 摘自记录</string>
+ <string name="excerpt_open">查看原内容</string>
+ <string name="excerpt_edit">修改后会作为一条独立记忆保存，不再随原内容变化。</string>
  <string name="personal_totals">%1$d 条可用于回答  ·  %2$d 条仅本机</string>
  <string name="personal_all">全部</string>
  <string name="personal_shared">可用于回答</string>
@@ -209,7 +211,7 @@
  <string name="model_consent">仅选择模型不会发请求。另行开启模型分析后，排队的页面文字才会发送给该服务；不发送未保存的草稿或账户凭据。</string>
  <string name="use_model">使用</string>
  <string name="catalog_invalid">目录格式无效</string>
- <string name="app_name">Taku 记忆</string>
+ <string name="app_name">记忆</string>
  <string name="tab_memory">记忆</string>
  <string name="tab_suggestions">建议</string>
  <string name="tab_settings">设置</string>
@@ -385,7 +387,7 @@
  <integer name="token_unit">10000</integer>
  <string name="nudges">主动开口（实验）</string>
  <string name="nudges_summary">每晚整理后给一段睡前提醒；新通知碰到记忆里的事时提醒一句。使用「设置 › 模型」中选择的模型。</string>
- <string name="nudges_consent">开启后，Taku 记忆会在晚上把用户卡、在新通知碰到记忆里的事时把这条通知和相关的几行记忆，交给「设置 › 模型」中选择的整理模型，有值得说的再用通知提醒你。消息提醒每天最多 8 条，随时可以关掉。</string>
+ <string name="nudges_consent">开启后，「记忆」会在晚上把用户卡、在新通知碰到记忆里的事时把这条通知和相关的几行记忆，交给「设置 › 模型」中选择的整理模型，有值得说的再用通知提醒你。消息提醒每天最多 8 条，随时可以关掉。</string>
  <string name="nudges_recent">Taku 主动提醒过的</string>
  <string name="nudge_kind_evening">睡前提醒</string>
  <string name="nudge_kind_message">新消息相关</string>
@@ -448,7 +450,7 @@
  <string name="invitation_cards">首页日程冲突提醒</string>
  <string name="invitation_cards_help">在首页显示所选应用的邀请与已授权安排的冲突时段。打开卡片可核对记忆、拟回复，不会自动发送。</string>
  <string name="invitation_cards_update">请先更新 Taku 首页，当前版本无法显示冲突提醒。</string>
- <string name="invitation_cards_access">请先在 Android 设置中允许 Taku 记忆读取通知。</string>
+ <string name="invitation_cards_access">请先在 Android 设置中允许「记忆」读取通知。</string>
  <string name="invitation_cards_source">请在上方的“邀请冲突比对”中选择一个应用。</string>
  <string name="invitation_cards_missing">所选应用不可用。请启用该应用，或在上方重新选择。</string>
  <string name="invitation_cards_plan">还没有可比对的安排。请在聊天中让 Taku 记住一项安排，确认起止时间并允许使用。</string>
@@ -482,7 +484,7 @@
  <string name="invitation_active">与已授权的安排比对</string>
  <string name="invitation_consent">允许 Taku 将这个应用的新通知正文发给所选模型，判断邀请是否与已授权的安排冲突？此功能会消耗模型额度。比对不会开启自动采集、保存通知原文、修改日历或发送回复。</string>
  <string name="plan_edit_hint">请同时核对日程内容和时间。</string>
- <string name="library_screenshots">Taku 记忆截图收藏</string>
+ <string name="library_screenshots">记忆截图收藏</string>
  <string name="tab_saved">收藏</string>
  <string name="saved_subtitle">笔记、截图与原始链接</string>
  <string name="new_note">新建笔记</string>
@@ -505,7 +507,27 @@
  <string name="library_settings">收藏设置</string>
  <string name="library_settings_help">截图收藏、到达提醒和收藏夹外观</string>
  <string name="transfer_pending">正在将收藏迁移至记忆…</string>
+ <string name="transfer_key_required">迁移已暂停。收藏加密需要硬件支持的密钥，原收藏仍保留在此设备上。</string>
  <string name="transfer_failed">迁移中断，原收藏仍保留在设备上。若缺少原图，请先修复再重试。</string>
  <string name="transfer_retry">重试迁移</string>
  <string name="notes_unavailable">收藏暂不可用，恢复后将重新核对笔记摘录。</string>
+ <string name="open_menu">打开菜单</string>
+ <string name="close_menu">关闭菜单</string>
+ <string name="search">搜索</string>
+ <string name="timeline">时间线</string>
+ <string name="timeline_all">全部</string>
+ <string name="timeline_notes">笔记</string>
+ <string name="timeline_seen">屏幕所见</string>
+ <string name="timeline_chats">对话</string>
+ <string name="timeline_empty">还没有内容</string>
+ <string name="today_digest">今日速览</string>
+ <string name="digest_title">「%1$s」</string>
+ <string name="digest_separator"></string>
+ <string name="digest_more">%1$s等 %2$d 条</string>
+ <string name="digest_saved">收藏了%1$s</string>
+ <string name="digest_noted">记下了%1$s</string>
+ <string name="digest_seen">看过%1$s</string>
+ <string name="digest_empty">今天还没有记录</string>
+ <plurals name="digest_total"><item quantity="other">%1$d 条记录</item></plurals>
+ <plurals name="digest_chats"><item quantity="other">和 Taku 聊了 %1$d 条</item></plurals>
 </resources>

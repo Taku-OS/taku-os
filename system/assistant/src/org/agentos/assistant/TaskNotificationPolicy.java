@@ -1,5 +1,6 @@
 package org.agentos.assistant;
 
+import java.util.Set;
 import org.json.JSONObject;
 
 /** Pure projection of a task record into its one notification slot. */
@@ -34,6 +35,22 @@ public final class TaskNotificationPolicy {
             implements Decision {}
 
     public record Cancel(String tag, int id) implements Decision {}
+
+    private static final Set<String> CLOSED_PROPOSALS = Set.of("Event proposal declined. Nothing was run.",
+            "Event proposal expired without an answer. Nothing was run.",
+            "This scheduled task was changed or switched off. Nothing was run.");
+
+    /** Why a scheduled task stopped, in the user's language; any other message as it was recorded. */
+    private static String body(JSONObject state, boolean zh) {
+        String reason = !zh ? "" : switch (state.optString("messageCode")) {
+            case "EVENT_NEEDS_PERMISSION" -> "定时任务没有所需权限，未能完成。";
+            case "EVENT_NEEDS_SIGN_IN" -> "需要先登录，定时任务未能完成。";
+            case "EVENT_NEEDS_CONFIRMATION" -> "需要你确认，定时任务未能完成。";
+            case "EVENT_TOOL_FAILED" -> "定时任务没有拿到结果。";
+            default -> "";
+        };
+        return reason.isEmpty() ? state.optString("message") : reason + state.optString("messageDetail");
+    }
 
     /** Only our per-task slot; never a media, shortcut, workspace or group-summary notice. */
     public static String taskId(String tag, int id) {
@@ -78,9 +95,8 @@ public final class TaskNotificationPolicy {
         if (state.optBoolean("threadRemoved")) return new Cancel(tag, 1);
         String status = state.optString("state");
         boolean eventProposal = state.optBoolean("eventProposal");
-        // The installed broker writes declined proposals as cancelled, with this exact message.
-        if (eventProposal && status.equals("cancelled")
-                && state.optString("message").equals("Event proposal declined. Nothing was run.")) return new Cancel(tag, 1);
+        // The installed broker writes declined, expired and withdrawn proposals as cancelled, with these exact messages.
+        if (eventProposal && status.equals("cancelled") && CLOSED_PROPOSALS.contains(state.optString("message"))) return new Cancel(tag, 1);
         if (status.equals("needs_user") && state.optLong("snoozeUntil") > nowMs) return new Cancel(tag, 1);
         Kind kind = switch (status) {
             case "running" -> Kind.RUNNING;
@@ -114,7 +130,7 @@ public final class TaskNotificationPolicy {
                 kind,
                 title,
                 subText,
-                state.optString(running ? "prompt" : "message"),
+                running ? state.optString("prompt") : body(state, zh),
                 running,
                 !running,
                 "taku_tasks",
