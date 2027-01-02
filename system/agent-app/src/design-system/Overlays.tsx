@@ -30,20 +30,27 @@ export type ToastTone = 'success' | 'error' | 'info';
 
 /**
  * A one-line status pill: a 6px tone dot and the message over the popup surface, frosting what is
- * behind it. The design sets no position or duration; the host places it (above the composer or the
- * gesture area) and hides it.
+ * behind it, with an [action] on it when there is something to do about it. The design sets no
+ * position or duration; the host places it (above the composer or the gesture area) and hides it.
+ * [backdropBlurred]: the host blurs what is behind it, as Chat's EdgeBlur does.
  */
-export function Toast({tone, message, style}: {tone: ToastTone; message: string; style?: StyleProp<ViewStyle>}) {
+export function Toast({tone, message, action, backdropBlurred = false, style}: {
+  tone: ToastTone; message: string; action?: {label: string; onPress: () => void}; backdropBlurred?: boolean; style?: StyleProp<ViewStyle>;
+}) {
   const {colors} = useTakuTheme();
   const dot = tone === 'success' ? colors.accents.green : tone === 'error' ? colors.accents.red : colors.accents.brand;
+  const fill = overColor(colors.overlays.popupSurface, colors.fills.controlBackground);
+  const row = {minHeight: size.toast.minHeight, paddingLeft: space.standard, paddingRight: action ? space.small : space.standard,
+    paddingVertical: action ? space.small : space.regular, gap: space.small, flexDirection: 'row', alignItems: 'center'} as const;
+  const content = <>
+    <View style={{width: size.statusDot, height: size.statusDot, borderRadius: radius.full, backgroundColor: dot}} />
+    <TakuText variant="body/16-24" numberOfLines={1}>{message}</TakuText>
+    {action && <Button label={action.label} onPress={action.onPress} hierarchy="secondary" size="compact" style={{marginLeft: space.small}} />}
+  </>;
   return (
     <View accessibilityRole="alert" accessibilityLiveRegion="polite" style={[{alignSelf: 'center'}, style]}>
-      <FrostedSurface blur={blur.base} fill={overColor(colors.overlays.popupSurface, colors.fills.controlBackground)} radius={radius.full}
-        style={{minHeight: size.toast.minHeight, paddingHorizontal: space.standard, paddingVertical: space.regular, gap: space.small,
-          flexDirection: 'row', alignItems: 'center'}}>
-        <View style={{width: size.statusDot, height: size.statusDot, borderRadius: radius.full, backgroundColor: dot}} />
-        <TakuText variant="body/16-24" numberOfLines={1}>{message}</TakuText>
-      </FrostedSurface>
+      {backdropBlurred ? <View style={[row, {borderRadius: radius.full, backgroundColor: fill}]}>{content}</View>
+        : <FrostedSurface blur={blur.base} fill={fill} radius={radius.full} style={row}>{content}</FrostedSurface>}
     </View>
   );
 }

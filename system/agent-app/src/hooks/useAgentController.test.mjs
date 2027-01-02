@@ -792,6 +792,224 @@ test('TAKU carries on in a new conversation: the old one becomes a Task and the 
   assert.equal(runtime.threadId, 'thread-new', 'native follows the created conversation');
 });
 
+/** The broker's record of a request, carried out unless told otherwise. */
+const removalReceipt = ({threadId, target}, {completed = true, ...extra} = {}) =>
+  ({threadId, requestId: 'r1', target, accepted: true, completed, targetReached: completed, outcome: '', ...extra});
+
+test('a deleted Task leaves the list once the broker took it, and an open one gives way to TAKU; a refused one changes nothing', async t => {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'thread-a');
+  const gateway = runtime.callAgent, submitted = [];
+  let accepted = false;
+  runtime.callAgent = async (action, params = {}) => {
+    if (action === 'manageAssistant' && params.operation === 'threads/list') return {data: []};
+    if (action === 'manageAssistant') { submitted.push(params); return removalReceipt(params, {accepted, completed: accepted}); }
+    if (action === 'listThreads') return {threads: [{id: 'thread-a'}, ...(accepted ? [] : [{id: 'thread-b'}])]};
+    return gateway(action, params);
+  };
+  const host = mount(); await flush(host);
+  host.result.onSelectThread('thread-b'); await flush(host);
+  await assert.rejects(host.result.onDeleteTask('thread-b'), {code: 'REMOVAL_NOT_SAVED'}); await flush(host);
+  assert.deepEqual([host.result.draftSessionId, host.result.threads.map(row => row.id)], ['thread-b', ['thread-a', 'thread-b']]);
+  accepted = true;
+  await host.result.onDeleteTask('thread-b'); await flush(host);
+  assert.deepEqual([host.result.draftSessionId, host.result.isMainChat, host.result.threads.map(row => row.id)], ['thread-a', true, ['thread-a']]);
+  assert.deepEqual(submitted.map(({operation, action, target}) => [operation, action, target]),
+    [['sessions/removals', 'submit', 'delete'], ['sessions/removals', 'submit', 'delete']]);
+});
+
+test('archiving the open Task shows TAKU at once; undoing puts it back in the list and stays there, with nothing sent; settled, it goes to the broker, and restored it is back', async t => {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'thread-a');
+  const gateway = runtime.callAgent, submitted = [];
+  let turn = '';
+  const put = () => submitted.at(-1)?.target === 'archive';
+  runtime.callAgent = async (action, params = {}) => {
+    if (action === 'manageAssistant' && params.operation === 'threads/list') return {data: put() ? [{id: 'thread-b'}] : []};
+    if (action === 'manageAssistant') { submitted.push(params); return removalReceipt(params); }
+    if (action === 'readSession' && params.statusOnly) return {native: {ready: true, activeTurnId: turn}, task: {}};
+    if (action === 'listThreads') return {threads: [{id: 'thread-a'}, ...(put() ? [] : [{id: 'thread-b'}])]};
+    return gateway(action, params);
+  };
+  const host = mount(); await flush(host);
+  const view = () => [host.result.draftSessionId, host.result.threads.map(row => row.id), host.result.undoableArchive];
+  const threadB = () => host.result.threads.find(row => row.id === 'thread-b'), archived = () => host.result.archivedThreads.map(row => row.id);
+  host.result.onSelectThread('thread-b'); await flush(host);
+  host.result.onArchiveTask(threadB()); await flush(host);
+  assert.deepEqual(view(), ['thread-a', ['thread-a'], 'thread-b']);
+  host.result.onUndoArchive(); await flush(host);
+  assert.deepEqual([view(), submitted], [['thread-a', ['thread-a', 'thread-b'], ''], []]);
+  turn = 'turn-1';
+  host.result.onArchiveTask(threadB()); await host.result.onSettleArchive(); await flush(host);
+  assert.deepEqual([host.result.threads.length, submitted, host.result.archiveRefusal], [2, [], {reason: 'atWork'}], 'it started again while it waited');
+  turn = '';
+  host.result.onArchiveTask(threadB()); await host.result.onSettleArchive(); await flush(host);
+  assert.deepEqual([view(), archived(), submitted.map(({threadId, target, requireIdle}) => [threadId, target, requireIdle])], [['thread-a', ['thread-a'], ''], ['thread-b'], [['thread-b', 'archive', true]]]);
+  await host.result.onRestoreTask(host.result.archivedThreads[0]); await flush(host);
+  assert.deepEqual([view(), archived(), submitted.at(-1)], [['thread-a', ['thread-a', 'thread-b'], ''], [],
+    {operation: 'sessions/removals', action: 'submit', threadId: 'thread-b', target: 'restore'}]);
+});
+
+test('an archive goes out only for a Task read as idle just before, and one the broker refuses is taken back', async t => {
+  const waiting = {key: 'q-1', method: 'phone/askUser', params: {threadId: 'thread-b'}}, idle = {native: {ready: true, activeTurnId: '', requests: []}, task: {}};
+  for (const [name, read, code, reason] of [
+    ['not ready', {native: {ready: false, activeTurnId: ''}}, '', 'unconfirmed'],
+    ['no status', {}, '', 'unconfirmed'],
+    ['unreadable', null, '', 'unconfirmed'],
+    ['a turn waits for the user', {native: {ready: true, activeTurnId: 'turn-1', requests: [waiting]}}, '', 'atWork'],
+    ['queued', {native: {ready: true}, task: {id: '7', state: 'queued', published: true}}, '', 'atWork'],
+    ['running', {native: {ready: true}, task: {id: '7', state: 'running', published: true}}, '', 'atWork'],
+    ['a turn started since', idle, 'THREAD_BUSY', 'atWork'],
+    ['a message was queued since', idle, 'THREAD_QUEUED', 'atWork'],
+    ['the broker cannot tell', idle, 'SESSION_IDLE_UNCONFIRMED', 'unconfirmed'],
+  ]) await t.test(name, async t => {
+    plainChat(t);
+    runtime.storage.set(primaryKey, 'thread-a');
+    const gateway = runtime.callAgent, submitted = [];
+    runtime.callAgent = async (action, params = {}) => {
+      if (action === 'manageAssistant' && params.operation === 'threads/list') return {data: []};
+      if (action === 'manageAssistant') { submitted.push(params.requireIdle); throw new AgentGatewayError(code, code); }
+      if (action === 'readSession' && params.statusOnly) {
+        if (!read) throw new AgentGatewayError('Offline');
+        return read;
+      }
+      return gateway(action, params);
+    };
+    const host = mount(); await flush(host);
+    host.result.onArchiveTask(host.result.threads.find(row => row.id === 'thread-b')); await flush(host);
+    assert.deepEqual(host.result.threads.map(row => row.id), ['thread-a']);
+    await host.result.onSettleArchive(); await flush(host);
+    assert.deepEqual([submitted, host.result.threads.map(row => row.id), host.result.archivedThreads, host.result.archiveRefusal],
+      [code ? [true] : [], ['thread-a', 'thread-b'], [], {reason}]);
+  });
+});
+
+test('a message to an archived Task brings it back first and goes out once it is; it is not sent while that is refused', async t => {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'thread-a');
+  const gateway = runtime.callAgent, order = [];
+  let refuse = true, back = false;
+  runtime.callAgent = async (action, params = {}) => {
+    if (action === 'composer/submit') { order.push('message'); return gateway(action, params); }
+    if (action !== 'manageAssistant') return gateway(action, params);
+    if (params.operation === 'threads/list') return {data: back ? [] : [{id: 'thread-b'}]};
+    order.push(`${params.action} ${params.target ?? params.requestId}`);
+    if (params.action === 'get') back = true;
+    return removalReceipt({...params, target: 'restore'}, {accepted: !refuse, completed: back});
+  };
+  const host = mount(); await flush(host);
+  host.result.onOpenHistory(); await flush(host);
+  host.result.onSelectThread('thread-b'); await flush(host);
+  await send(host, 'One more thing');
+  assert.deepEqual([order.splice(0), host.result.archivedThreads.length, host.result.draft], [['submit restore'], 1, 'One more thing']);
+  refuse = false;
+  host.result.onSend(); await flush(host);
+  assert.deepEqual([order, host.result.archivedThreads], [['submit restore'], []], 'the broker takes no message for it before it is done');
+  await new Promise(resolve => setTimeout(resolve, 350)); await flush(host);
+  assert.deepEqual(order, ['submit restore', 'get r1', 'message']);
+});
+
+/** Task thread-b is archived; the broker answers its restore, and what became of it, when the test says so. */
+async function restoring(t) {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'thread-a');
+  const gateway = runtime.callAgent, submit = deferred(), get = deferred(), asked = [];
+  let listed = true;
+  runtime.callAgent = async (action, params = {}) => {
+    if (action !== 'manageAssistant') return gateway(action, params);
+    if (params.operation === 'threads/list') return {data: listed ? [{id: 'thread-b'}] : []};
+    asked.push(params.action);
+    if (params.action === 'get') return get.promise;
+    const answer = await submit.promise;
+    if (answer instanceof Error) throw answer;
+    return answer;
+  };
+  runtime.drafts.set('thread-b', {threadId: 'thread-b', revision: 'draft-b', text: '', attachments: [{id: 'photo', name: 'photo.jpg', mime: 'image/jpeg', size: 1}]});
+  const host = mount(); await flush(host);
+  host.result.onOpenHistory(); await flush(host);
+  const restored = host.result.onRestoreTask(host.result.archivedThreads[0]).catch(() => 'refused'); await flush(host);
+  assert.deepEqual([host.result.archivedThreads, host.result.threads.map(row => row.id)], [[], ['thread-a', 'thread-b']], 'back at once');
+  host.result.onSelectThread('thread-b'); await flush(host);
+  await send(host, 'One more thing');
+  assert.equal(host.result.busy, true);
+  return {host, submit, get, asked, restored, unlist: () => { listed = false; },
+    waited: async () => { await new Promise(resolve => setTimeout(resolve, 350)); await flush(host); }};
+}
+
+test('a message to a Task shown as restored waits until that restore is verified, then goes out once', async t => {
+  const {host, submit, get, asked, restored, unlist, waited} = await restoring(t);
+  assert.deepEqual([asked, runtime.calls], [['submit'], []]);
+  submit.resolve(removalReceipt({threadId: 'thread-b', target: 'restore'}, {completed: false}));
+  await restored; await waited();
+  assert.deepEqual([asked, runtime.calls], [['submit', 'get'], []], 'taken is not verified');
+  unlist();
+  get.resolve(removalReceipt({threadId: 'thread-b', target: 'restore'})); await flush(host);
+  assert.deepEqual([asked, runtime.calls.map(({threadId, text, attachmentIds}) => [threadId, text, attachmentIds])],
+    [['submit', 'get'], [['thread-b', 'One more thing', ['photo']]]]);
+});
+
+test('a message waiting for a restore that fails or gives way to a deletion is not sent and stays the draft, attachment included', async t => {
+  for (const end of ['refused', 'deleted at once', 'deleted later', 'no record', 'too long']) await t.test(end, async t => {
+    const timers = end === 'too long' ? heldTimers(t, [30_000]) : null;
+    const {host, submit, get, restored, waited} = await restoring(t);
+    const restore = {threadId: 'thread-b', target: 'restore'}, deletion = {threadId: 'thread-b', target: 'delete'};
+    if (end === 'refused') submit.resolve(new AgentGatewayError('Busy', 'SESSION_REMOVAL_IN_PROGRESS'));
+    else if (end === 'deleted at once') submit.resolve(removalReceipt(deletion));
+    else submit.resolve(removalReceipt(restore, {completed: false}));
+    await restored; await waited();
+    if (end === 'deleted later') get.resolve(removalReceipt(deletion));
+    if (end === 'no record') get.resolve(removalReceipt(restore, {targetReached: false, outcome: 'no_record'}));
+    if (timers) { assert.equal(host.result.busy, true); await timers.fire(30_000); }
+    await flush(host);
+    assert.deepEqual([runtime.calls, host.result.busy, host.result.draft, host.result.attachments.map(({id}) => id), host.result.pendingSubmission],
+      [[], false, 'One more thing', ['photo'], null]);
+  });
+});
+
+test('the archived Tasks are read when the sidebar opens, and stay when a read fails', async t => {
+  plainChat(t);
+  const gateway = runtime.callAgent;
+  let offline = false;
+  runtime.callAgent = async (action, params = {}) => {
+    if (action !== 'manageAssistant') return gateway(action, params);
+    assert.deepEqual(params, {operation: 'threads/list', archived: true});
+    if (offline) throw new Error('offline');
+    return {data: [{id: 'thread-z'}]};
+  };
+  const host = mount(); await flush(host);
+  assert.deepEqual(host.result.archivedThreads, []);
+  host.result.onOpenHistory(); await flush(host);
+  const read = host.result.archivedThreads;
+  assert.deepEqual(read.map(row => row.id), ['thread-z']);
+  offline = true;
+  host.result.onOpenHistory(); await flush(host);
+  assert.equal(host.result.archivedThreads, read);
+});
+
+test('a pin shows before the broker saved it and a refused one goes back', async t => {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'thread-a');
+  const gateway = runtime.callAgent, sent = [];
+  let saved = false, answer;
+  runtime.callAgent = async (action, params = {}) => {
+    if (action === 'manageAssistant') { sent.push(params); return new Promise((resolve, reject) => { answer = {resolve, reject}; }); }
+    if (action === 'listThreads') return {threads: [{id: 'thread-a'}, {id: 'thread-b', pinnedToTop: saved}]};
+    return gateway(action, params);
+  };
+  const host = mount(); await flush(host);
+  const pinned = () => host.result.threads.filter(row => row.pinnedToTop).map(row => row.id);
+  const refused = host.result.onPinTaskToTop('thread-b', true); await flush(host);
+  assert.deepEqual(pinned(), ['thread-b']);
+  answer.reject(new Error('PIN_NOT_SAVED'));
+  await assert.rejects(refused); await flush(host);
+  assert.deepEqual(pinned(), []);
+  const taken = host.result.onPinTaskToTop('thread-b', true);
+  saved = true; answer.resolve({});
+  await taken; await flush(host);
+  assert.deepEqual(pinned(), ['thread-b']);
+  assert.deepEqual(sent.at(-1), {operation: 'thread/pinToTop/set', threadId: 'thread-b', pinned: true});
+});
+
 test('a draft already waiting in the new conversation is kept', async t => {
   plainChat(t);
   runtime.storage.set(primaryKey, 'thread-a');

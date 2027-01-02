@@ -116,6 +116,9 @@ internal class AgentGatewaySubmissions(private val root: File) {
             val task = fallback.publish { id -> state.put("taskId", id); saveSteer(receipt, state) }
             state.put("taskId", task).put("state", "accepted").put("result", JSONObject().put("queuedAfterTurn", true))
             saveSteer(receipt, state)
+        } catch (refused: TaskRequests.Refused) {
+            state.put("state", "notSent").put("code", refused.code)
+            try { saveSteer(receipt, state) } catch (ignored: Exception) { }
         } catch (unknown: Exception) {
             val published = fallback.published(state.optString("taskId"))
             state.put("state", if (published) "accepted" else "deliveryUnknown")
@@ -140,6 +143,9 @@ internal class AgentGatewaySubmissions(private val root: File) {
                 }
                 reservation.put("taskId", task).put("state", "queued")
                 finish(receipt, reservation)
+            } catch (refused: TaskRequests.Refused) {
+                reservation.put("state", "notSent").put("code", refused.code)
+                try { finish(receipt, reservation) } catch (ignored: Exception) { }
             } catch (failed: Exception) {
                 val task = reservation.optString("taskId")
                 val published = Pattern.matches("[0-9]+", task) && File(File(TaskRuntime.TASKS, task), "ready").isFile

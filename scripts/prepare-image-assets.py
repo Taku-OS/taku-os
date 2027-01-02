@@ -86,6 +86,12 @@ def main():
                                  (not args.asset or item['path'] in args.asset) for item in lock['assets']):
         subprocess.run([sys.executable, str(flclash)], check=True)
 
+    # Unpack pinned nsh.aar from nsh-embed-android.zip for Soong (TakuNshGenUi).
+    nsh_rom = ROOT / 'system/nsh-genui/prepare-rom.py'
+    if nsh_rom.is_file() and any(item['path'] == 'system/nsh-genui/downloads/nsh-embed-android.zip' and
+                                 (not args.asset or item['path'] in args.asset) for item in lock['assets']):
+        subprocess.run([sys.executable, str(nsh_rom)], check=True)
+
     if not args.asset:
         subprocess.run([sys.executable, str(ROOT / 'adapters/multi-runtime/prepare-rom.py')], check=True)
         from codex_prebuilt import stage

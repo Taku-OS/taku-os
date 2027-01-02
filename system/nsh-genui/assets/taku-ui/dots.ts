@@ -81,17 +81,64 @@ export interface DotSign {
   tone: "primary" | (typeof CHARGES)[keyof typeof CHARGES]["tone"];
 }
 
-/** The sign called [name]. One that is not known has no dots: nothing on the phone checks what a card asks for. */
-export function dotSign(name: DotSignName | undefined): DotSign {
-  const charge = CHARGES[name as keyof typeof CHARGES];
-  const shape = charge ? "bolt" : (LABELS[name as keyof typeof LABELS] ?? name);
-  const rows = SHAPES[shape as keyof typeof SHAPES] ?? [];
-  const first = (places: number) => ORIGINS[shape as keyof typeof SHAPES] ?? (10 - places) / 2 + 0.5;
+/** The dots of [rows], one character each and "#" where a dot stands: of ten places the first is at 0.5, of nine at 1. */
+function placed(rows: readonly string[], origin?: number): Map<string, Dot> {
+  const first = (places: number) => origin ?? (10 - places) / 2 + 0.5;
   const dots = new Map<string, Dot>();
   rows.forEach((row, line) => [...row].forEach((dot, column) => {
     if (dot !== "#") return;
     const [x, y] = [first(row.length) + column, first(rows.length) + line];
     dots.set(`${x} ${y}`, { x, y, height: ((rows.length - line - 0.5) * 100) / rows.length });
   }));
-  return { dots, ...(charge ?? { level: 100, tone: "primary" }) };
+  return dots;
 }
+
+/** What [named] itself holds under [name], which may be anything: every object also answers to "constructor". */
+const own = <T extends object>(named: T, name: unknown): T[keyof T] | undefined =>
+  (typeof name === "string" && Object.prototype.hasOwnProperty.call(named, name) ? named[name as keyof T] : undefined);
+
+/** The sign called [name]. One that is not known, or is no text at all, has no dots: nothing on the phone checks what a card asks for. */
+export function dotSign(name: unknown): DotSign {
+  const charge = own(CHARGES, name);
+  const shape = charge ? "bolt" : (own(LABELS, name) ?? name);
+  return { dots: placed(own(SHAPES, shape) ?? [], own(ORIGINS, shape)), ...(charge ?? { level: 100, tone: "primary" }) };
+}
+
+/** The squares a sign is drawn on. Never nine one way and ten the other: the dots would stand between those of every other sign. */
+const GRIDS = [9, 10] as const;
+
+/**
+ * The rows of a sign a card draws itself, as they are drawn: at most ten, of at most ten places each, "#" where a
+ * dot stands and "." for anything else. Counted in characters as they are read, so that a place is one whatever was
+ * written in it; what is no list has no rows and what is no text is an empty one.
+ */
+export function dotLines(rows: unknown): string[] {
+  const most = GRIDS[1];
+  // No character takes more than two units of a text, so the ten are among the first twenty.
+  const places = (row: string) => Array.from(row.slice(0, most * 2)).slice(0, most).map((place) => (place === "#" ? "#" : ".")).join("");
+  return (Array.isArray(rows) ? rows.slice(0, most) : []).map((row) => (typeof row === "string" ? places(row) : ""));
+}
+
+/**
+ * A sign a card draws itself, as the named ones are written: a row of characters for each row of dots, "#" where
+ * one stands. It is put on the design's grid whatever is given: nine by nine, or ten by ten once a row or the
+ * number of rows needs the tenth place; what is smaller stands in the middle, and what is beyond the tenth is left out.
+ */
+export function dotRows(rows: unknown): DotSign {
+  const lines = dotLines(rows);
+  const widest = Math.max(0, ...lines.map((line) => line.length));
+  const grid = Math.max(lines.length, widest) > GRIDS[0] ? GRIDS[1] : GRIDS[0];
+  const [above, before] = [Math.floor((grid - lines.length) / 2), Math.floor((grid - widest) / 2)];
+  const square = Array.from({ length: grid }, (_, line) => (".".repeat(before) + (lines[line - above] ?? "")).padEnd(grid, "."));
+  return { dots: placed(square), level: 100, tone: "primary" };
+}
+
+/**
+ * What a glyph is asked to show, as one text, so that two of them are told apart: the rows of a sign of its own,
+ * which begin as no name does, or else its name. A name that is no text is none.
+ */
+export const dotKey = (name: unknown, rows: unknown): string | undefined =>
+  (Array.isArray(rows) ? `\n${dotLines(rows).join("\n")}` : typeof name === "string" ? name : undefined);
+
+/** The sign a [key] of `dotKey` stands for. */
+export const dotKeySign = (key: string | undefined): DotSign => (key?.startsWith("\n") ? dotRows(key.slice(1).split("\n")) : dotSign(key));

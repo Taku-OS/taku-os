@@ -117,6 +117,14 @@ final class SessionRemovalRuntime {
     static boolean pending(String thread) { return false; }
     static void filter(JSONObject result) {}
 }
+/** Pinning a conversation asks whether it is live; that is outside this fixture. */
+final class SessionRemovals {
+    enum State { ACTIVE }
+}
+final class PhoneSubAgents {
+    interface Rpc { JSONObject call(String method, JSONObject params) throws Exception; }
+    static SessionRemovals.State removalState(Rpc rpc, String session) { throw new AssertionError("Unexpected check"); }
+}
 final class HarnessCatalog {
     static String apk() { return new File(TaskBroker.ROOT, "assistant.apk").getPath(); }
     static String asset(ZipFile zip, String path) throws Exception {
@@ -162,6 +170,7 @@ final class SystemAi {
 final class AgentViews {
     static final File ROOT = new File("unused-view-fixture");
     static final Map<String, JSONObject> threads = new HashMap<>();
+    static JSONArray rows(JSONArray threads) { return threads; }
     static void prepareReply(String thread, boolean enabled) {}
     static void prepareReply(String thread, boolean enabled, JSONArray provided) {}
     static void interruptReply(String thread, String turn) {}
@@ -212,6 +221,9 @@ final class SkillCommunity {
 }
 
 final class ThreadActivity {
+    interface Reader {JSONObject read(String thread) throws Exception;}
+    static java.util.List<JSONObject> pinnedBeyond(java.util.function.Predicate<String> listed, Reader reader, String provider) {return java.util.List.of();}
+    static JSONObject pinToTop(String thread, boolean pin, long now) {return new JSONObject();}
     static JSONObject markRead(String thread, long now) {
         throw new AssertionError("Thread activity is outside this fixture");
     }
@@ -219,8 +231,10 @@ final class ThreadActivity {
 
 final class RuntimeManager {
     static boolean hasAcpHistory() { return false; }
+    static List<JSONObject> archivedAcpThreads() { return List.of(); }
     static void restoreAcpThreads() {}
     static JSONObject readAcpThread(String id) { throw new AssertionError("Unexpected ACP read"); }
+    static void requireAvailableAcpThread(String id) { throw new AssertionError("Unexpected ACP check"); }
     static boolean isActiveCodex() { return true; }
     static boolean isCodexThread(String threadId) { return true; }
     static JSONObject createAcpThread() throws Exception {

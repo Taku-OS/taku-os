@@ -49,13 +49,39 @@ final class HostBroker implements LocalSocket.Broker {
                     ? magpie.importLegacy(request.getString("key"), () -> { if (operation.equals(duringOperation)) during.run(); })
                     : operation.equals("decision/connect")
                     ? new JSONObject().put("provider", magpie.connect(request.getString("key"))).put("model", catalog.getJSONObject(0).getString("id"))
+                    : operation.equals("publishTask/") ? publish(request)
+                    : operation.startsWith("sessionRemovals/") ? removals(request)
                     : result(operation);
             if (operation.equals(duringOperation)) during.run();
             return new JSONObject().put("ok", true).put("result", result).toString();
         } catch (Exception failure) {
-            return new JSONObject(java.util.Map.of("ok", false, "message", failure.getMessage())).toString();
+            JSONObject answer = new JSONObject(java.util.Map.of("ok", false, "message", failure.getMessage()));
+            return (failure instanceof Refusal ? answer.put("code", failure.getMessage()) : answer).toString();
         }
     }
+
+    /** The broker of an image from before tasks were published through it and before an archive could need idleness. */
+    volatile boolean older;
+    /** The last removal request that got past the broker's choice of action, and what it refuses the next with. */
+    volatile JSONObject removal;
+    volatile String removalRefusal;
+    private JSONObject removals(JSONObject request) throws Exception {
+        String action = request.getString("action");
+        if (!List.of("submit", "get", "list").contains(action) && (older || !action.equals("submitIdle"))) throw new IOException("UNKNOWN_SESSION_REMOVAL_ACTION");
+        if (removalRefusal != null) throw new IOException(removalRefusal);
+        removal = request;
+        return new JSONObject().put("accepted", true);
+    }
+    /** What happens to a task the App prepared for a conversation: null lets it in. */
+    volatile String publishRefusal;
+    private JSONObject publish(JSONObject request) throws Exception {
+        if (older) throw new IOException("Unsupported native operation");
+        if (publishRefusal != null) throw new Refusal(publishRefusal);
+        TaskRequests.write(new java.io.File(new java.io.File(TaskRuntime.TASKS, request.getString("taskId")), "ready"), "1");
+        return new JSONObject().put("taskId", request.getString("taskId")).put("published", true);
+    }
+    /** A refusal the broker gives a code. */
+    static final class Refusal extends IOException { Refusal(String code) { super(code); } }
 
     private synchronized JSONObject result(String operation) throws Exception {
         switch (operation) {

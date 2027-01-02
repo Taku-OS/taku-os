@@ -56,8 +56,67 @@ public final class ThreadActivityTest {
         }
     }
 
+    private static boolean pinnedOnDisk(Path file, String thread) throws Exception {
+        return new JSONObject(Files.readString(file)).getJSONObject("threads").getJSONObject(thread).has("pinnedToTopAt");
+    }
+
+    /** A pin is the user's choice: on disk before it is confirmed, never evicted, and gone only when unpinned. */
+    private static void pins() throws Exception {
+        Path directory = Files.createTempDirectory("thread-activity");
+        Path file = directory.resolve("thread-activity.json");
+        try {
+            ThreadActivity.restart(file.toFile());
+            ThreadActivity.event("item/completed", user(A, "Plan a Kyoto trip"), true, 1_000);
+            JSONObject pinned = ThreadActivity.pinToTop(A, true, 2_000);
+            check(pinned.getBoolean("pinnedToTop") && pinned.getLong("pinnedToTopAt") == 2_000 && A.equals(pinned.getString("threadId")), "the answer carries the pin");
+            check(pinnedOnDisk(file, A), "a confirmed pin is already on disk, not waiting for the delayed write");
+            check(ThreadActivity.pinToTop(A, true, 3_000).getLong("pinnedToTopAt") == 2_000, "pinning again keeps the first pin");
+            check(!row(B).getBoolean("pinnedToTop"), "other threads are not pinned");
+
+            for (int i = 0; i < ThreadActivity.MAX_THREADS + 20; i++)
+                ThreadActivity.event("item/completed", user(String.format("2f0e0d0c-0b0a-4908-8706-%012d", i), "x"), true, 10_000 + i);
+            ThreadActivity.pinToTop(B, true, 4_000);
+            JSONObject saved = new JSONObject(Files.readString(file)).getJSONObject("threads");
+            check(saved.has(A) && saved.has(B), "the oldest records stay while they are pinned");
+            check(saved.length() == ThreadActivity.MAX_THREADS + 2 && !saved.has(String.format("2f0e0d0c-0b0a-4908-8706-%012d", 0)), "the oldest unpinned ones are dropped: " + saved.length());
+
+            ThreadActivity.restart(file.toFile());
+            check(row(A).getBoolean("pinnedToTop") && row(B).getBoolean("pinnedToTop"), "pins survive a broker restart");
+            pinsBeyondTheListPage();
+            ThreadActivity.event("item/completed", user(A, "And a hotel"), true, 20_000);
+            check(!ThreadActivity.pinToTop(A, false, 5_000).getBoolean("pinnedToTop") && !pinnedOnDisk(file, A), "unpinning is on disk too");
+            check("And a hotel".equals(row(A).getString("lastUserText")), "and keeps the rest of the record");
+            ThreadActivity.pinToTop("3f0e0d0c-0b0a-4908-8706-050403020100", false, 6_000);
+            check(!new JSONObject(Files.readString(file)).getJSONObject("threads").has("3f0e0d0c-0b0a-4908-8706-050403020100"), "unpinning an unknown thread records nothing");
+
+            // The directory's name is taken by a file: nothing can be written there.
+            Path blocked = Files.writeString(directory.resolve("blocked"), "");
+            ThreadActivity.restart(blocked.resolve("thread-activity.json").toFile());
+            try { ThreadActivity.pinToTop(A, true, 7_000); check(false, "an unsaved pin is not confirmed"); }
+            catch (java.io.IOException expected) { check("PIN_NOT_SAVED".equals(expected.getMessage()), "the failure names itself"); }
+            check(!row(A).getBoolean("pinnedToTop"), "and is taken back");
+        } finally {
+            try (java.util.stream.Stream<Path> files = Files.list(directory)) { for (Path one : files.toList()) Files.delete(one); }
+            Files.delete(directory);
+        }
+    }
+
+    /** With A and B pinned: the list reads those its own page did not reach, and only those it would show. */
+    private static void pinsBeyondTheListPage() throws Exception {
+        java.util.List<String> read = new java.util.ArrayList<>();
+        ThreadActivity.Reader codex = id -> {
+            read.add(id);
+            return new JSONObject().put("id", id).put("modelProvider", A.equals(id) ? "openai" : "magpie");
+        };
+        java.util.List<JSONObject> rows = ThreadActivity.pinnedBeyond(B::equals, codex, "openai");
+        check(rows.size() == 1 && A.equals(rows.get(0).getString("id")) && read.equals(java.util.List.of(A)), "a pinned thread beyond the page is read, a listed one is not");
+        check(ThreadActivity.pinnedBeyond(id -> false, codex, "openai").size() == 1, "a thread of another provider stays out, as in the list");
+        check(ThreadActivity.pinnedBeyond(id -> false, id -> { throw new java.io.IOException("gone"); }, "openai").isEmpty(), "an unreadable one does not fail the list");
+    }
+
     public static void main(String[] args) throws Exception {
         sharedReceiptCases(Path.of(args[0]));
+        pins();
         ThreadActivity.reset(new JSONObject());
         check(!row(A).has("lastUserText") && !row(A).getBoolean("unread"), "a thread seen before the record starts read");
 
@@ -186,6 +245,17 @@ public final class ThreadActivityTest {
         check(!ThreadActivity.replyPending(A) && "Done The overall layout is ready".equals(row(A).getString("lastReplyText")), "rebuilt from the conversation");
         ThreadActivity.restoreReply(B, protocol);
         check("Fine".equals(row(B).getString("lastReplyText")), "an unreadable rebuild keeps nothing new");
+
+        // A thread back from the archive keeps the time it was last used until someone uses it again.
+        ThreadActivity.reset(new JSONObject());
+        ThreadActivity.restored(A, 1_000, 9_000);
+        check(ThreadActivity.fields(A, new JSONObject().put("updatedAt", 9_000)).getLong("updatedAt") == 1_000, "the restore itself is not a use");
+        check(ThreadActivity.fields(A, new JSONObject().put("updatedAt", 9_001)).getLong("updatedAt") == 9_001, "a new turn is");
+        check(ThreadActivity.fields(B, new JSONObject().put("updatedAt", 9_000)).getLong("updatedAt") == 9_000, "other threads keep their own time");
+        ThreadActivity.restored(A, 9_000, 12_000);
+        check(ThreadActivity.fields(A, new JSONObject().put("updatedAt", 12_000)).getLong("updatedAt") == 1_000, "archived and restored again unused, it is still as old");
+        ThreadActivity.restored(A, 12_500, 15_000);
+        check(ThreadActivity.fields(A, new JSONObject().put("updatedAt", 15_000)).getLong("updatedAt") == 12_500, "used in between, it is as old as that use");
 
         try { ThreadActivity.markRead("../x", 1); check(false, "markRead checks the identifier"); }
         catch (IllegalArgumentException expected) { }

@@ -1,5 +1,6 @@
 import {useCallback, useState} from 'react';
 import {newRequestId} from '../native/agent';
+import {submitRemoval, type RemovalReceipt, type RemovalTarget} from '../native/sessionRemovals';
 import {Button, Card, confirm, Copy, Details, Field, manage, Status, useManagementData} from './controls';
 
 type ConversationTitle = {threadId: string; name: string | null; title: string};
@@ -235,39 +236,35 @@ export function HarnessPanel({threadId}: {threadId: string}) {
   </>;
 }
 
-type CleanupTarget = 'archive' | 'delete';
-type CleanupReceipt = {
-  threadId: string; requestId: string; target: CleanupTarget; accepted: boolean; completed: boolean;
-  phase: string; targetReached: boolean; cleanedCount: number; resourceCount: number;
-};
+const removalTitles: Record<RemovalTarget, string> = {archive: 'Archive', delete: 'Delete', restore: 'Restore'};
 
 export function ConversationCleanupPanel({threadId}: {threadId?: string}) {
-  const load = useCallback(() => manage<{data: CleanupReceipt[]}>('sessions/removals', {action: 'list'}), []);
+  const load = useCallback(() => manage<{data: RemovalReceipt[]}>('sessions/removals', {action: 'list'}), []);
   const {data, setData, refresh, run, busy, error} = useManagementData(load);
   const receipts = data?.data ?? [];
   const selected = receipts.find(row => row.threadId === threadId);
-  const submit = (id: string, target: CleanupTarget) => confirm(
+  const submit = (id: string, target: Exclude<RemovalTarget, 'restore'>) => confirm(
     target === 'archive' ? 'Archive this conversation?' : 'Delete this conversation?',
     target === 'archive' ? 'Keep the conversation history and clean up its background work.'
       : 'Remove conversation history and clean up its background work.',
     () => void run(async () => {
-      const receipt = await manage<CleanupReceipt>('sessions/removals', {action: 'submit', threadId: id, target});
+      const receipt = await submitRemoval(id, target);
       setData(previous => ({data: [receipt, ...(previous?.data ?? []).filter(row => row.threadId !== id)]}));
     }), target === 'delete');
   return <>
     <Status busy={busy} error={error}/>
     <Card>
       {threadId ? <>
-        <Button label="Archive conversation" disabled={!data || busy || !!selected} onPress={() => submit(threadId, 'archive')}/>
+        <Button label="Archive conversation" disabled={!data || busy || !!selected && selected.target !== 'restore'} onPress={() => submit(threadId, 'archive')}/>
         <Button label="Delete conversation" destructive disabled={!data || busy || selected?.target === 'delete'} onPress={() => submit(threadId, 'delete')}/>
       </> : <Copy muted>Open a conversation to archive or delete it.</Copy>}
       <Button label="Refresh cleanup progress" disabled={busy} onPress={() => void run(refresh)}/>
     </Card>
     {data && receipts.length === 0 && <Copy>No cleanup requests.</Copy>}
-    {receipts.map(row => <Card key={row.requestId} title={row.target === 'archive' ? 'Archive' : 'Delete'}>
+    {receipts.map(row => <Card key={row.requestId} title={removalTitles[row.target]}>
       <Copy muted>{row.threadId}</Copy>
       <Copy>{!row.accepted ? 'Saving the request…' : row.completed
-        ? (row.targetReached ? 'Cleanup complete.' : 'No matching conversation was found.')
+        ? (!row.targetReached ? 'No matching conversation was found.' : row.target === 'restore' ? 'Back among the conversations.' : 'Cleanup complete.')
         : `Cleanup ${row.phase} · ${row.cleanedCount}/${row.resourceCount} resources`}</Copy>
       {row.threadId !== threadId && row.target === 'archive' &&
         <Button label="Delete archived conversation" destructive disabled={busy} onPress={() => submit(row.threadId, 'delete')}/>}

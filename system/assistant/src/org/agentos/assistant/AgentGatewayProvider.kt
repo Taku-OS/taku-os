@@ -151,19 +151,9 @@ class AgentGatewayProvider : ContentProvider() {
         } catch (_: Exception) { }
     }
 
-    /** The gateway's client rule: the one package in [uid], which is not the system UID, signed as the Assistant; else null. */
-    private fun signedClient(manager: PackageManager, uid: Int): String? {
-        if (uid == android.os.Process.SYSTEM_UID) return null
-        val name = manager.getPackagesForUid(uid)?.singleOrNull() ?: return null
-        return name.takeIf { manager.checkSignatures(context!!.packageName, it) == PackageManager.SIGNATURE_MATCH }
-    }
-
     private fun enforceCaller() {
         context!!.enforceCallingPermission(AgentGatewayProtocol.PERMISSION, "Signed Agent UI required")
-        when (signedClient(context!!.packageManager, Binder.getCallingUid()) ?: throw SecurityException("Agent client identity mismatch")) {
-            AgentGatewayProtocol.CLIENT_PACKAGE -> return
-            else -> throw SecurityException("Agent client identity mismatch")
-        }
+        GatewayClient.require(context!!, Binder.getCallingUid())
     }
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
@@ -888,7 +878,7 @@ class AgentGatewayProvider : ContentProvider() {
         val chatProblem = when {
             app == null -> "CHAT_NOT_INSTALLED"
             !app.enabled -> "CHAT_DISABLED"
-            signedClient(manager, app.uid) != chat -> "CHAT_UNTRUSTED"
+            GatewayClient.signed(context!!, app.uid) != chat -> "CHAT_UNTRUSTED"
             manager.checkPermission(AgentGatewayProtocol.PERMISSION, chat) != PackageManager.PERMISSION_GRANTED -> "CHAT_UNAUTHORIZED"
             else -> null
         }

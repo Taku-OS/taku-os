@@ -145,7 +145,7 @@ final class MemoryBridge {
   TaskBroker.write(new File(dir,"request.json"),request.toString());TaskBroker.state(dir,request,"queued","Proactive reminder handed to Agent; awaiting execution");
   provider("nudgeTask",new JSONObject().put("id",id).put("taskId",task));
   TaskBroker.write(new File(TaskBroker.ROOT,"latest.id"),task);
-  TaskBroker.write(new File(dir,"ready"),"1");return new JSONObject().put("taskId",task).put("conversationId",thread).put("alreadyAccepted",false);
+  SessionRemovalRuntime.publish(dir,thread);return new JSONObject().put("taskId",task).put("conversationId",thread).put("alreadyAccepted",false);
  }
  static synchronized JSONObject accept(String id,int revision,String locale,String requestedFocus)throws Exception{
   String candidate=Long.toString(System.currentTimeMillis());while(new File(TaskBroker.TASKS,candidate).exists())candidate=Long.toString(Long.parseLong(candidate)+1);
@@ -178,7 +178,7 @@ final class MemoryBridge {
    TaskBroker.write(new File(dir,"request.json"),request.toString());TaskBroker.state(dir,request,"queued","Memory suggestion accepted; awaiting execution by the original Agent");
    provider("task",new JSONObject().put("id",id).put("taskId",task).put("state","queued"));
    TaskBroker.write(new File(TaskBroker.ROOT,"latest.id"),task);
-   TaskBroker.write(new File(dir,"ready"),"1");return new JSONObject().put("taskId",task).put("conversationId",thread).put("alreadyAccepted",false);
+   SessionRemovalRuntime.publish(dir,thread);return new JSONObject().put("taskId",task).put("conversationId",thread).put("alreadyAccepted",false);
   }catch(Exception failed){provider("task",new JSONObject().put("id",id).put("taskId",task).put("state","unconfirmed"));throw failed;}
  }
 }

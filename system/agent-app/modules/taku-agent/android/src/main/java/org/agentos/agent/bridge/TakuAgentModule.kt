@@ -869,8 +869,15 @@ class TakuAgentModule : Module() {
       Prop("fade") { view: EdgeBlurView, value: Boolean -> view.fade = value }
       Prop("uniformSigma") { view: EdgeBlurView, value: Float -> view.uniformSigma = value }
       Prop("glass") { view: EdgeBlurView, value: List<Float>? -> view.glass = value }
+      Prop("rampMs") { view: EdgeBlurView, value: Int -> view.rampMs = value }
+      Prop("glassRampMs") { view: EdgeBlurView, value: Int -> view.glassRampMs = value }
       Prop("refraction") { view: EdgeBlurView, value: Boolean -> view.refraction = value }
       OnViewDidUpdateProps { view: EdgeBlurView -> view.update() }
+    }
+
+    View(RowMotionView::class) {
+      Prop("motion") { view: RowMotionView, value: List<Float>? -> view.motion = value }
+      OnViewDidUpdateProps { view: RowMotionView -> view.update() }
     }
 
     AsyncFunction("setWindowBackdrop") { enabled: Boolean, sigmaDp: Double, tint: String, fallback: String ->

@@ -33,3 +33,7 @@ PRODUCT_SYSTEM_EXT_PROPERTIES += lineage.updater.uri=http://127.0.0.1:9/emulator
 # Shared cloud source trees may include Pixel vendor blobs (e.g. vendor/google/tokay)
 # whose ARM64-only Rust prebuilts fail Soong analysis on x86_64.
 PRODUCT_SOURCE_ROOT_DIRS += -vendor/google
+
+# TakuNshGenUi binds an ARM64-only compiler JNI prebuilt and has no external Soong
+# dependents; exclude its directory from x86_64 Soong analysis.
+PRODUCT_SOURCE_ROOT_DIRS += -vendor/taku/system/nsh-genui

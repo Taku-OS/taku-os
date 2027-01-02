@@ -167,6 +167,13 @@ def snapshot(preinstall_tryon=False):
             files += acp['staged_paths'](ROOT, acp_assets)
         except (OSError, ValueError) as error:
             raise SystemExit('ACP runtime inputs are missing or stale (run prepare-image-assets.py): ' + str(error)) from error
+    nsh_rom = ROOT / 'system/nsh-genui/prepare-rom.py'
+    if nsh_rom.is_file() and (ROOT / 'system/nsh-genui/Android.bp').is_file():
+        nsh = runpy.run_path(str(nsh_rom))
+        try:
+            files += nsh['staged_paths'](ROOT, asset_lock['assets'])
+        except (OSError, ValueError) as error:
+            raise SystemExit('NSH GenUI ROM inputs are missing or stale (run prepare-image-assets.py): ' + str(error)) from error
     camera_runtime = ROOT / 'system/camera-pipeline/pixel/integration/runtime.py'
     if camera_runtime.is_file():
         files += runpy.run_path(str(camera_runtime))['snapshot_paths'](ROOT)

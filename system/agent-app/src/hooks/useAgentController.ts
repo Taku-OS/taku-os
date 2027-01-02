@@ -5,6 +5,10 @@ import {useLocales} from 'expo-localization';
 import {getPanel} from '../panels/client';
 import {callAgent, closeAgent, consumePanelLaunch, conversationRoute, isPanelLaunchConsumed, launchPanelTarget, launchThreadId, newRequestId, onOpenThread, selectConversation, setHandoffCandidate, subscribeSession, watchConversationVisible, AgentGatewayError, type PanelTarget} from '../native/agent';
 import {handoffCandidate, sendInFlight} from '../model/islandHandoff';
+import {checkRemoval, removalDone, submitRemoval, type RemovalOutcome} from '../native/sessionRemovals';
+import {editArchived, editThreads, type TaskEdits} from '../model/taskEdits';
+import {taskState, taskWork} from '../model/taskStatus';
+import {createTaskEditor, type ArchiveRefusal} from './taskEditor';
 import {onComposerAttachment, pickComposerAttachment, type ComposerPickerKind} from '../native/composerPicker';
 import {continuedSessionRoot, dismissedSessionRoot, projectSession, projectThreads, projectWorkspaces, record, string, NATIVE_PENDING, type Json, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
 import {isAcceptedReceipt, isNotSentReceipt, pendingKey, preserveAndReleaseUnconfirmed, unconfirmedArchivePrefix, type PendingSubmission} from './submission';
@@ -81,6 +85,8 @@ async function readMainThread(): Promise<string | null | undefined> {
 }
 /** The conversation list (null when it could not be read) and the assistant's record of TAKU's conversation. */
 type ThreadListing = {threads: ThreadSummary[] | null; mainThread: string | null | undefined};
+/** How long a message waits for its archived Task to come back; it stays the draft when that takes longer, and other pages open again. */
+const RESTORE_WAIT_MS = 30_000;
 /** A failed draft restore is retried on its own at most this many times, after 1, 2 and 4 seconds. */
 const DRAFT_RETRIES = 3;
 const DRAFT_RETRY_MS = 1000;
@@ -693,6 +699,16 @@ export function useAgentController() {
   /** Reads the conversation list again; stable, so a view may call it from an effect. */
   const refreshThreads = useCallback(() => { void loadThreads(); }, [loadThreads]);
 
+  /** The archived Tasks, read when the sidebar opens and after each change of theirs; the last ones read stay when a read fails. */
+  const [archived, setArchived] = useState<ThreadSummary[]>([]);
+  const archivedRead = useRef(0);
+  const loadArchived = useCallback(async () => {
+    const ticket = ++archivedRead.current;
+    const listed = await callAgent('manageAssistant', {operation: 'threads/list', archived: true}).then(projectThreads).catch(() => null);
+    if (listed && mounted.current && archivedRead.current === ticket) setArchived(prev => sameThreads(prev, listed) ? prev : listed);
+  }, []);
+  const readTaskLists = useCallback(() => { refreshThreads(); void loadArchived(); }, [refreshThreads, loadArchived]);
+
   /**
    * The open conversation is read once the user has it on screen with no turn running: on opening
    * it, and again each time a reply finishes while they watch. The broker keeps the mark
@@ -1275,12 +1291,17 @@ export function useAgentController() {
     return {id, draft, superseded};
   }, [createFirstThread, isNavigationCurrent, moveDraft, nameConversation, refreshThreads, select, updateOptimistic]);
 
+  /** Resolves once a Task takes messages, which an archived one does only when it is verified to be back; rejects when it is not. Set where Tasks are edited. */
+  const ensureRestored = useRef<(id: string) => Promise<void>>(async () => {});
+
   /** Hands [pending] to the gateway, or finds out what became of it. Returns only once it was accepted; [conduct] settles the draft. */
   const deliver = useCallback(async (pending: ComposerSubmission, lookupOnly = false) => {
     const id = pending.threadId, ticket = generation.current;
     const isCurrent = () => mounted.current && generation.current === ticket && selectedRef.current === id;
     const params = {threadId: id, requestId: pending.requestId};
     const submitOnce = async (): Promise<Json> => {
+      try { await ensureRestored.current(id); }
+      catch (failure) { return {...params, state: 'notSent', code: failure instanceof AgentGatewayError ? failure.code : 'REMOVAL_NOT_SAVED'}; }
       try {
         return await callAgent('composer/submit', {...params, ...submissionTarget(pending), revision: pending.draftRevision, attachmentIds: pending.attachmentIds,
           ...(pending.pluginIds?.length ? {pluginIds: pending.pluginIds} : {}), ...(pending.quoteId ? {quoteId: pending.quoteId} : {})});
@@ -1600,6 +1621,59 @@ export function useAgentController() {
   /** TAKU's own thread, or the empty conversation while it has none. A Task is never promoted. */
   const selectMainChat = useCallback(() => openChosen(() => primaryThreadRef.current), [openChosen]);
 
+  // What the user does to a Task in the sidebar shows at once and lies over the list until the broker answers.
+  const [taskEdits, setTaskEdits] = useState<{edits: TaskEdits; undoable: string}>({edits: {}, undoable: ''});
+  const [archiveRefusal, setArchiveRefusal] = useState<{reason: ArchiveRefusal} | null>(null);
+  const [taskEditor] = useState(() => createTaskEditor({
+    // A mark in the broker's own list record (ThreadActivity), which agents set the same way.
+    pin: (id, pinned) => callAgent('manageAssistant', {operation: 'thread/pinToTop/set', threadId: id, pinned}),
+    submit: async (id, target) => {
+      const receipt = await submitRemoval(id, target, {requireIdle: target === 'archive'});
+      if (!receipt.accepted) throw new AgentGatewayError('The removal was not saved', 'REMOVAL_NOT_SAVED');
+      const request = {threadId: id, target, requestId: receipt.requestId};
+      return {done: removalDone(request, receipt), check: () => checkRemoval(request)};
+    },
+    work: async id => taskWork(taskState(await callAgent('readSession', {threadId: id, statusOnly: true}), id)),
+    leave: id => { if (selectedRef.current === id) selectMainChat(); },
+    confirm: edits => {
+      setThreads(rows => rows && editThreads(rows, edits));
+      setArchived(rows => editArchived(rows, edits));
+      refreshThreads();
+      if (Object.values(edits).some(edit => edit.kind !== 'pin')) void loadArchived();
+    },
+    reread: readTaskLists,
+    publish: (edits, undoable) => setTaskEdits({edits, undoable}),
+    refused: reason => setArchiveRefusal({reason}),
+  }));
+  const shownThreads = useMemo(() => threads && editThreads(threads, taskEdits.edits), [threads, taskEdits]);
+  const shownArchived = useMemo(() => editArchived(archived, taskEdits.edits), [archived, taskEdits]);
+  const shownArchivedRef = useRef(shownArchived);
+  shownArchivedRef.current = shownArchived;
+  useEffect(() => {
+    /** The list shows a Task among the others before its restore has ended, so the restore itself is asked. */
+    const restoreEnded = async (id: string) => {
+      const restore = taskEditor.restoring(id);
+      if (!restore) return;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<RemovalOutcome>(resolve => { timer = setTimeout(() => resolve('pending'), RESTORE_WAIT_MS); });
+      const outcome = await Promise.race([restore, late]).finally(() => clearTimeout(timer));
+      if (outcome === 'reached') return;
+      throw new AgentGatewayError('The conversation is not back', outcome === 'pending' ? 'RESTORE_UNCONFIRMED' : 'THREAD_UNAVAILABLE');
+    };
+    ensureRestored.current = async id => {
+      await restoreEnded(id);
+      const task = shownArchivedRef.current.find(row => row.id === id);
+      if (!task) return;
+      // A refusal is heard of from the restore it ends.
+      taskEditor.restore(task).catch(() => {});
+      await restoreEnded(id);
+    };
+  }, [taskEditor]);
+  // An archive waits for an undo only while the user is here to undo it.
+  useEffect(() => {
+    if (!visible) void taskEditor.settleArchive();
+  }, [visible, taskEditor]);
+
   /**
    * TAKU continues in a new conversation: the way out when its own thread can no longer answer
    * (a request there failed, or the runtime no longer has that thread). Nothing is removed: the
@@ -1670,7 +1744,7 @@ export function useAgentController() {
   }, [run]);
 
   return {
-    session, threads, workspaces, loading, restoring, busy,
+    session, threads: shownThreads, workspaces, loading, restoring, busy,
     draftReady: draftAvailable, sending, acceptsNext, error: draftError || error || selectionError || readError, draft,
     historyError, workspaceError, visible,
     primaryThreadId, isMainChat: isMainConversation(selected, primaryThreadId),
@@ -1709,10 +1783,15 @@ export function useAgentController() {
     onSelectMainChat: selectMainChat,
     onStartMainAfresh: startMainAfresh,
     onNewTask: openNewTask,
+    onArchiveTask: taskEditor.archive, onUndoArchive: taskEditor.undoArchive, onSettleArchive: taskEditor.settleArchive,
+    undoableArchive: taskEdits.undoable, archiveRefusal,
+    archivedThreads: shownArchived, onRestoreTask: taskEditor.restore,
+    onDeleteTask: taskEditor.remove,
+    onPinTaskToTop: taskEditor.pin,
     onBeforeTaskCall: beginTaskThread,
     onLiveThread: followLiveThread,
     onRefresh,
-    onOpenHistory: refreshThreads,
+    onOpenHistory: readTaskLists,
     onAnswer,
     onOpenWorkspace,
     onClose: hide,

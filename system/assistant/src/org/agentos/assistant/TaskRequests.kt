@@ -26,6 +26,9 @@ internal object TaskRequests {
      */
     class Withdrawn(cause: Exception) : IOException(cause.message, cause)
 
+    /** The broker did not take the task, whose files stay for a receipt that names it; it will never run. */
+    class Refused(val code: String) : IOException(code)
+
     @JvmStatic
     @Throws(IOException::class)
     fun write(file: File, value: String) {
@@ -140,8 +143,28 @@ internal object TaskRequests {
                 throw withdrawn
             }
             write(File(TaskRuntime.ROOT, "latest.id"), id)
-            write(File(directory, "ready"), "1")
+            if (conversation == null) write(File(directory, "ready"), "1") else publish(directory, id, conversation, prompt)
             id
+        }
+    }
+
+    /** The broker lets a task into its conversation, so that it cannot slip past an archive that needs the conversation idle. */
+    private fun publish(directory: File, id: String, conversation: String, prompt: String) {
+        try {
+            NativeClient.exchange(JSONObject().put("op", "publishTask").put("threadId", conversation).put("taskId", id))
+        } catch (failure: Exception) {
+            // The answer can be lost after the task was let in.
+            if (File(directory, "ready").isFile) return
+            if (failure !is NativeClient.Failure) {
+                // Only a broker from before `publishTask` answers so, and only without having done anything. It takes the
+                // file itself; no archive of its own needs the conversation idle.
+                if (failure.message != "Unsupported native operation") throw failure
+                write(File(directory, "ready"), "1")
+                return
+            }
+            write(File(directory, "state.json"), JSONObject().put("id", id).put("state", "failed").put("prompt", prompt)
+                .put("message", "This conversation is unavailable.").toString())
+            throw Refused(failure.code)
         }
     }
 

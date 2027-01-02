@@ -21,6 +21,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/MailArgumentPrivacy.java \
  system/assistant/src/org/agentos/assistant/AgentGatewayProtocol.kt \
  system/assistant/src/org/agentos/assistant/GatewayAdmission.kt \
+ system/assistant/src/org/agentos/assistant/GatewayClient.kt \
  system/assistant/src/org/agentos/assistant/CardImages.kt \
  system/assistant/src/org/agentos/assistant/FigurinePackage.java \
  system/assistant/src/org/agentos/assistant/LegacyMenuFrame.kt \
@@ -84,7 +85,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.ComposerOptionsTest
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.DiningPollSendHostTest
 
-# Who reaches the owner's cards, by the actual trust, policy and user checks on a phone with a few callers.
+# Who reaches the owner's cards and conversations, by the actual trust, policy and user checks on a phone with a few callers.
 access_classes="$task_out/genui-access-classes"
 rm -rf "$access_classes"
 mkdir -p "$access_classes"
@@ -94,6 +95,7 @@ mkdir -p "$access_classes"
 "$JDK/bin/javac" --release 17 -cp "$access_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" -d "$access_classes" \
  $(find system/assistant/tests/genui-access -name '*.java')
 "$JDK/bin/java" -cp "$access_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.GenUiAccessTest
+"$JDK/bin/java" -cp "$access_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.SharedSessionAccessTest
 
 # The actual sign-in failure codes, with a broker that refuses the start.
 login_classes="$task_out/login-classes"
@@ -152,6 +154,7 @@ jev_sources=(
  system/assistant/src/org/agentos/assistant/AgentConversation.java
  system/assistant/src/org/agentos/assistant/NativeToolPresentation.java
  system/assistant/src/org/agentos/assistant/TaskRequests.kt
+ system/assistant/src/org/agentos/assistant/SessionRemovalRequests.kt
  system/assistant/broker/org/agentos/lab/{AiPolicy,AgyAcpPolicy,MagpieProviderSecrets,MagpieSettings,SystemAiSettings}.java
  system/assistant/tests/magpie-host/org/agentos/lab/{SystemAi,TaskBroker}.java
  "$jev_tests"/android/net/LocalSocketPeer.kt
@@ -165,9 +168,10 @@ JAVACMD="$JDK/bin/java" "$KOTLINC" -jvm-target 17 -no-stdlib -no-reflect -Xfrien
 "$JDK/bin/javac" --release 17 -cp "$jev_path" -d "$jev_classes" $(printf '%s\n' "${jev_sources[@]}" | grep '\.java$')
 # The stand-ins replace Android classes the sources were compiled against, so they are compiled after them.
 "$JDK/bin/javac" --release 17 -cp "$jev_path" -d "$jev_classes" $(find "$jev_tests/android" -name '*.java') \
- "$jev_tests"/org/agentos/lab/HostMagpie.java "$jev_tests"/org/agentos/assistant/{HostBroker,JevSettingsTest,JevScreenSendTest}.java
+ "$jev_tests"/org/agentos/lab/HostMagpie.java "$jev_tests"/org/agentos/assistant/{HostBroker,JevSettingsTest,JevScreenSendTest,SessionRemovalRequestsTest}.java
 "$JDK/bin/java" -cp "$jev_path" org.agentos.assistant.JevSettingsTest
 "$JDK/bin/java" -cp "$jev_path" org.agentos.assistant.JevScreenSendTest
+"$JDK/bin/java" -cp "$jev_path" org.agentos.assistant.SessionRemovalRequestsTest
 
 # Menu delivery needs a files directory in addition to the shared broker transport.
 delivery_classes="$task_out/delivery-classes"
