@@ -108,7 +108,7 @@ public final class SaveSyncTest {
     }
 
     @After public void settle() throws Exception {
-        saves.advance();
+        saves.advance(SaveSync.Reason.STOPPED);
         store.close();
         HostKeystore.settle();
     }
@@ -238,7 +238,12 @@ public final class SaveSyncTest {
 
     private void click(String source, AccessibilityNodeInfo button, String label) { saves.follow(clicked(source, button, label)); }
 
-    private static void pass(long millis) { Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(millis)); }
+    /** The library sorts by the real clock, which hardly moves here. It ticks at least once, so no two saves share a moment. */
+    private static void pass(long millis) {
+        long before = System.currentTimeMillis();
+        while (System.currentTimeMillis() == before) Thread.onSpinWait();
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(millis));
+    }
 
     private List<NotebookStore.Entry> saved() throws Exception { return new NotebookStore(context).recent(null, 0, 50, 0); }
 
@@ -1310,6 +1315,201 @@ public final class SaveSyncTest {
         }
     }
 
+    /** What a banner of Chrome's reports as it comes or goes. It is out of reach by then, so its node is not to be had. */
+    private static AccessibilityEvent banner(int changes) {
+        AccessibilityEvent event = event(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, CHROME, PAGE);
+        event.setClassName(FRAME);
+        event.setContentChangeTypes(changes);
+        event.getText().add("翻译网页吗？ 选项位于屏幕顶部附近");
+        return event;
+    }
+
+    /** As Chrome reports its panel a second time: with its words and its node, but without its app and class. */
+    private static AccessibilityEvent nameless(AccessibilityNodeInfo panel) {
+        AccessibilityEvent event = opened(panel);
+        event.setPackageName(null);
+        event.setClassName(null);
+        return event;
+    }
+
+    @Test public void aBannerOverThePageIsNotANavigation() throws Exception {
+        on(SaveApp.BROWSER);
+        int none = AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED, gone = AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_DISAPPEARED;
+        for (boolean byPanel : new boolean[] {true, false}) {
+            for (String when : List.of("before the first answer", "while it settles", "before the write")) {
+                for (String what : List.of("banner", "navigation", "banner and a navigation too many")) {
+                    pass(SaveSync.CONFIRM_MS);
+                    int before = saved().size();
+                    windowTitle = "Chrome: " + what + " " + when + " " + byPanel;
+                    AccessibilityNodeInfo page = page(CHROME, ""), panel = savedPanel();
+                    show(CHROME, page, panel);
+                    Runnable happens = () -> {
+                        if (!what.equals("navigation")) {
+                            int asked = sources;
+                            saves.follow(banner(AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_APPEARED));
+                            saves.follow(banner(none));
+                            saves.follow(banner(gone));
+                            assertEquals("a banner is not asked for", asked, sources);
+                        }
+                        if (what.equals("banner")) return;
+                        saves.follow(focusedPage(page));
+                        if (!what.equals("navigation")) saves.follow(focusedPage(page));
+                    };
+                    slow = when.equals("before the first answer");
+                    if (when.equals("before the write")) beforeWrite = happens;
+                    documents = 0;
+                    if (!byPanel) click(CHROME, null, "Bookmark this page");
+                    saves.follow(opened(panel));
+                    if (slow) {
+                        happens.run();
+                        slow = false;
+                        lateAnswer.run();
+                    } else if (when.equals("while it settles")) {
+                        pass(SaveSync.CHECK_GAP_MS + SaveSync.SETTLE_MS / 2);
+                        assertTrue("read", documents > 0);
+                        happens.run();
+                    }
+                    pass(SaveSync.CONFIRM_MS * 2);
+                    beforeWrite = () -> { };
+                    assertEquals(windowTitle, before + (what.equals("banner") ? 1 : 0), saved().size());
+                }
+            }
+        }
+    }
+
+    /**
+     * Recorded on a Pixel 9 with Chrome 159.0.8154.112: the offer to translate makes way for the bookmark panel. The page
+     * reports the focus moving once for each of the two, both times before the activity does.
+     */
+    @Test public void aBannerThatMakesWayForThePanelStillSaves() throws Exception {
+        on(SaveApp.BROWSER);
+        windowTitle = "Chrome: Domain Name Services";
+        int state = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, content = AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED;
+        int subtree = AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE, none = AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED;
+        AccessibilityNodeInfo page = page(CHROME, ""), panel = savedPanel();
+        show(CHROME, page, panel, addressBar("iana.org/domains"));
+        panel.setVisibleToUser(false);
+        saves.follow(windows(MENU, AccessibilityEvent.WINDOWS_CHANGE_REMOVED));
+        saves.follow(windows(PAGE, AccessibilityEvent.WINDOWS_CHANGE_ADDED));
+        pass(12);
+        saves.follow(reported(state, panel, AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_TITLE));
+        saves.follow(nameless(panel));
+        pass(18);
+        saves.follow(reported(content, active, subtree));
+        saves.follow(banner(none));
+        pass(1);
+        saves.follow(banner(AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_DISAPPEARED));
+        saves.follow(focusedPage(page));
+        saves.follow(reported(content, active, subtree));
+        panel.setVisibleToUser(true);
+        saves.follow(reported(state, panel, none));
+        pass(1);
+        saves.follow(focusedPage(page));
+        saves.follow(reported(AccessibilityEvent.TYPE_VIEW_FOCUSED, panel, none));
+        pass(1);
+        for (int i = 0; i < 3; i++) saves.follow(windows(PAGE, AccessibilityEvent.WINDOWS_CHANGE_CHILDREN));
+        pass(3);
+        saves.follow(focusedActivity());
+        for (int i = 0; i < 4; i++) {
+            pass(100);
+            saves.follow(reported(content, panel, subtree));
+        }
+        saves.follow(nameless(panel));
+        nothingSavedBut("Domain Name Services");
+    }
+
+    /** The event that names the app may come without its node. The one right after it names no app. */
+    @Test public void aPanelThatNamesNoAppIsKnownByItsNode() throws Exception {
+        on(SaveApp.BROWSER);
+        windowTitle = "Chrome: Domain Name Services";
+        AccessibilityNodeInfo panel = savedPanel();
+        show(CHROME, page(CHROME, ""), panel);
+        AccessibilityNodeInfo foreign = node("com.example.other", "bottom_sheet", FRAME, null), bare = node(CHROME, "status", FRAME, null);
+        for (AccessibilityNodeInfo other : List.of(foreign, bare, web(savedPanel(), "dialog"))) {
+            other.setPaneTitle("书签已保存");
+            saves.follow(nameless(other));
+            nothingSaved("not the browser's own panel");
+        }
+        sources = 0;
+        AccessibilityEvent closed = nameless(panel);
+        closed.getText().set(0, "书签保存流程已关闭");
+        saves.follow(closed);
+        configure(SaveApp.BROWSER.key, false);
+        saves.follow(nameless(panel));
+        configure(SaveApp.BROWSER.key, true);
+        assertEquals("other words, then switched off", 0, sources);
+        assertEquals(List.of(), reads);
+
+        AccessibilityEvent withoutNode = reported(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, panel, AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_TITLE);
+        Shadows.shadowOf(withoutNode).setSourceNode(null);
+        saves.follow(withoutNode);
+        saves.follow(nameless(panel));
+        sources = 0;
+        saves.follow(closed);
+        assertEquals("other words while a save is followed", 0, sources);
+        nothingSavedBut("Domain Name Services");
+    }
+
+    /** After a click the panel proves the save only if it announced itself, when it was there before the first look. */
+    @Test public void anAnnouncementThatNamesNoAppIsKnownByItsNode() throws Exception {
+        on(SaveApp.BROWSER);
+        for (boolean own : new boolean[] {false, true}) {
+            pass(SaveSync.CONFIRM_MS);
+            AccessibilityNodeInfo panel = savedPanel();
+            show(CHROME, page(CHROME, TITLE), panel);
+            slow = true;
+            click(CHROME, null, "Bookmark this page");
+            AccessibilityNodeInfo foreign = node("com.example.other", "bottom_sheet", FRAME, null);
+            foreign.setPaneTitle("书签已保存");
+            saves.follow(nameless(own ? panel : foreign));
+            slow = false;
+            lateAnswer.run();
+            if (own) nothingSavedBut(TITLE);
+            else nothingSaved("another app's");
+        }
+    }
+
+    /** The menu may still hand the window back after its panel has opened. Once, and only to the page's window. */
+    @Test public void aMenuThatClosesAfterItsPanelOpenedIsNotTheUserLeaving() throws Exception {
+        on(SaveApp.BROWSER);
+        for (List<Integer> activated : List.of(List.of(PAGE), List.of(OTHER), List.of(PAGE, PAGE), List.of(PAGE, OTHER), List.of(OTHER, PAGE))) {
+            pass(SaveSync.CONFIRM_MS);
+            int before = saved().size();
+            windowTitle = "Chrome: " + activated;
+            AccessibilityNodeInfo panel = savedPanel();
+            show(CHROME, page(CHROME, ""), panel);
+            saves.follow(opened(panel));
+            for (int window : activated) saves.follow(activated(window));
+            pass(SaveSync.CONFIRM_MS * 2);
+            assertEquals(windowTitle, before + (activated.equals(List.of(PAGE)) ? 1 : 0), saved().size());
+        }
+    }
+
+    @Test public void theTraceSaysNothingOfThePage() throws Exception {
+        on(SaveApp.BROWSER);
+        for (boolean debug : new boolean[] {false, true}) {
+            pass(SaveSync.CONFIRM_MS);
+            org.robolectric.shadows.ShadowLog.clear();
+            org.robolectric.shadows.ShadowLog.setLoggable("TakuMemory", debug ? android.util.Log.DEBUG : android.util.Log.INFO);
+            windowTitle = "Chrome: 私人标题 " + debug;
+            for (boolean leaves : new boolean[] {false, true}) {
+                pass(SaveSync.CONFIRM_MS);
+                AccessibilityNodeInfo panel = savedPanel();
+                show(CHROME, page(CHROME, ""), panel, addressBar("https://example.com/private/" + debug));
+                saves.follow(opened(panel));
+                if (leaves) saves.follow(activated(OTHER));
+                pass(SaveSync.CONFIRM_MS * 2);
+            }
+            List<String> lines = org.robolectric.shadows.ShadowLog.getLogsForTag("TakuMemory").stream().map(line -> line.msg).toList();
+            String about = " window=" + PAGE + " byPanel=true";
+            assertEquals(!debug ? List.of() : List.of("Save begun app=BROWSER phase=PROBING" + about,
+                    "Save first look app=BROWSER phase=WAITING" + about, "Save confirmed app=BROWSER phase=REPROBING" + about,
+                    "Save kept app=BROWSER phase=WRITING" + about, "Save begun app=BROWSER phase=PROBING" + about,
+                    "Save first look app=BROWSER phase=WAITING" + about, "Save confirmed app=BROWSER phase=REPROBING" + about,
+                    "Save dropped app=BROWSER phase=REPROBING" + about + " reason=WINDOW_SWITCHED"), lines);
+        }
+    }
+
     @Test public void aStarInChromesMenuIsFollowedFromItsPanel() throws Exception {
         on(SaveApp.BROWSER);
         int count = 0;
@@ -1633,7 +1833,7 @@ public final class SaveSyncTest {
                 () -> held.follow(clicked(XHS, button[0], RED.done)),
                 () -> held.follow(event(AccessibilityEvent.TYPE_VIEW_SCROLLED, XHS, PAGE)),
                 () -> held.follow(activated(PAGE)),
-                held::advance)) {
+                () -> held.advance(SaveSync.Reason.STOPPED))) {
             button[0] = open(RED, RED.offer, TITLE);
             held.follow(clicked(XHS, button[0], RED.offer));
             button[0].setContentDescription(RED.done);
@@ -1643,7 +1843,7 @@ public final class SaveSyncTest {
             pressed = button[0];   // Everything on screen still looks as it did.
             queue.remove(0).run();
             assertEquals(0, saved().size());
-            held.advance();
+            held.advance(SaveSync.Reason.STOPPED);
         }
         button[0] = open(RED, RED.offer, TITLE);
         held.follow(clicked(XHS, button[0], RED.offer));
@@ -1666,7 +1866,7 @@ public final class SaveSyncTest {
                     configure(SaveApp.XIAOHONGSHU.key, false);
                     configure(SaveApp.XIAOHONGSHU.key, true);
                 },
-                held::advance)) {
+                () -> held.advance(SaveSync.Reason.STOPPED))) {
             AccessibilityNodeInfo button = open(RED, RED.offer, TITLE);
             held.follow(clicked(XHS, button, RED.offer));
             button.setContentDescription(RED.done);

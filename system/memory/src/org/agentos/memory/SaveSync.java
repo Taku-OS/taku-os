@@ -4,6 +4,7 @@ import android.graphics.Rect;
 import android.os.Handler;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.util.Log;
 import android.view.Display;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -30,7 +31,7 @@ import org.agentos.notebook.NotebookStore;
  * it is known not to be protected against capture, save for the one control an event itself reports: as the clicked button, as
  * the app's notice, or as the frame that changed, which may be that notice. No title, address or web document is fetched
  * before the save is proven, a window's title included. Whatever the user does next moves {@link #interactionEpoch} on, and
- * {@link #stands} is the one check that every step, the library's own included, has to pass.
+ * {@link #refusal} is the one check that every step, the library's own included, has to pass.
  */
 final class SaveSync {
     /** How long a save may take to be proven, and how long its notice may still turn up after the next click. */
@@ -40,7 +41,7 @@ final class SaveSync {
     static final long CHECK_GAP_MS = 450;
     /** Scrolling is reported up to a tenth of a second late, so what was read waits this long for it. */
     static final long SETTLE_MS = 150;
-    /** How soon after its activity has the focus again a browser's page reports that. Recorded: 2 ms, from the same dispatch. */
+    /** How soon after the focus moved in its window a browser's page reports that. Recorded: up to 11 ms, from the same dispatch. */
     static final long REFOCUS_MS = 250;
     private static final int MAX_TITLE = 200;
     /** What a browser keeps its page in: Chromium's and Jelly's. */
@@ -93,6 +94,12 @@ final class SaveSync {
         boolean proven() { return compareTo(REPROBING) >= 0; }
     }
 
+    /** Why a save is followed no further. All that is ever said about it: nothing here may come from the screen. */
+    enum Reason {
+        NEXT_CLICK, TIMED_OUT, TITLE_CHANGED, WINDOW_SWITCHED, SCROLLED, NAVIGATED, NOTHING_READ, LOCKED, POLICY_CHANGED, STOPPED,
+        SUPERSEDED, UNAVAILABLE, NOT_IN_FRONT, CONTENT_GONE, ANOTHER_PAGE, NOT_SAVED, BUTTON_GONE
+    }
+
     private enum Button { GONE, OFFERED, SAVED }
     private record Item(String title, String author, String link) {}
     private record Notice(AccessibilityNodeInfo control, String text) {}
@@ -119,7 +126,7 @@ final class SaveSync {
         final long at, epoch = interactionEpoch.get(), locks = LibraryAccess.locks(), generation = generation();
         /** False right after another save: its notice may still be on the way and would name neither. */
         final boolean noticeCounts;
-        /** The clicked menu hands the window back once as it closes. That is not the user leaving. */
+        /** The menu the save was made in hands the window back once as it closes. That is not the user leaving. */
         boolean menuCloses;
         Phase phase = Phase.PROBING;
         /** The views that may hold the page, as first seen. Another tab brings its own. */
@@ -167,7 +174,7 @@ final class SaveSync {
     private Click click;
     /** When each app's save button was last clicked, or its panel opened without a click. Outlives the click, whatever became of it. */
     private final Map<SaveApp, Long> saveClicks = new EnumMap<>(SaveApp.class);
-    /** The window whose activity last reported having the focus, until its page has reported the same, and when that was. */
+    /** The window in which the focus last moved, until its page has reported the same, and when that was. */
     private int focusedWindow = Screen.NO_WINDOW;
     private long focusedAt;
 
@@ -179,7 +186,8 @@ final class SaveSync {
     }
 
     /** The user moved on, or the grounds for following them are gone: a proof still to come may belong to another item. */
-    void advance() {
+    void advance(Reason reason) {
+        if (click != null) trace("dropped", click, reason);
         interactionEpoch.incrementAndGet();
         main.removeCallbacksAndMessages(null);
         click = null;
@@ -193,7 +201,7 @@ final class SaveSync {
             case AccessibilityEvent.TYPE_WINDOWS_CHANGED -> windowsChanged(event);
             case AccessibilityEvent.TYPE_VIEW_SCROLLED -> scrolled(event);
             case AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
-                if (activityFocused(event)) {
+                if (focusMoved(event)) {
                     focusedWindow = event.getWindowId();
                     focusedAt = event.getEventTime();
                 }
@@ -205,7 +213,7 @@ final class SaveSync {
     }
 
     private void clicked(AccessibilityEvent event) {
-        advance();
+        advance(Reason.NEXT_CLICK);
         if (event.isPassword() || event.isAccessibilityDataSensitive() || inputField(event.getClassName())) return;
         String source = String.valueOf(event.getPackageName());
         SaveApp app = SaveApp.of(source);
@@ -229,15 +237,16 @@ final class SaveSync {
     /**
      * Only the browser's own panel, only as it opens, and not right after another save, whose panel it may be. Chrome's
      * appears under the title it had when it last closed and takes its new one once it is in sight, so either event may be
-     * the one that says it. The event brings the words, so the panel is asked for only once they match.
+     * the one that says it. The event brings the words, so the panel is asked for only once they match. The second of them
+     * names no app, so which one it is from is taken from the panel itself.
      */
     private void panelOpened(AccessibilityEvent event) {
         if (event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
                 || (event.getContentChangeTypes() & PANE_SHOWN) == 0
                 || event.isPassword() || event.isAccessibilityDataSensitive()) return;
-        String source = String.valueOf(event.getPackageName());
-        SaveApp app = SaveApp.of(source);
-        if (app != SaveApp.BROWSER || !allowed(app) || !confirms(app, event)) return;
+        SaveApp app = SaveApp.BROWSER;
+        if (event.getPackageName() != null && SaveApp.of(event.getPackageName().toString()) != app) return;
+        if (!allowed(app) || !confirms(app, event)) return;
         long at = Math.min(event.getEventTime(), SystemClock.uptimeMillis());
         Long before = saveClicks.get(app);
         if (before != null && at - before < CONFIRM_MS) return;
@@ -247,8 +256,10 @@ final class SaveSync {
         // Chrome sets the panel's paneTitle while the sheet is still sliding in (visible=false for ~15 ms).
         // Confirmation still waits in look() until the panel and its folder row are actually visible to the user.
         if (panel == null || panel.isPassword() || panel.isAccessibilityDataSensitive() || fromPage(panel) || !PANEL.equals(id(panel))) return;
+        String source = String.valueOf(panel.getPackageName());
+        if (SaveApp.of(source) != app) return;
         saveClicks.put(app, at);
-        Click next = new Click(app, source, "", null, window, false, at, true);
+        Click next = new Click(app, source, "", null, window, true, at, true);
         next.byPanel = true;
         next.announced.add(panel);
         begin(next);
@@ -256,7 +267,8 @@ final class SaveSync {
 
     private void begin(Click next) {
         click = next;
-        main.postAtTime(() -> { if (click == next && next.phase.untilConfirmed()) advance(); }, next.at + CONFIRM_MS);
+        trace("begun", next, null);
+        main.postAtTime(() -> { if (click == next && next.phase.untilConfirmed()) advance(Reason.TIMED_OUT); }, next.at + CONFIRM_MS);
         probe(next, () -> firstLook(next));
     }
 
@@ -264,56 +276,62 @@ final class SaveSync {
         if (click == null) return;
         if (click.app.readsWebPage() && event.getWindowId() == click.window
                 && (event.getWindowChanges() & AccessibilityEvent.WINDOWS_CHANGE_TITLE) != 0) {
-            advance();   // Another page. Known at any step without reading either title.
+            advance(Reason.TITLE_CHANGED);   // Another page. Known at any step without reading either title.
             return;
         }
         if ((event.getWindowChanges() & AccessibilityEvent.WINDOWS_CHANGE_ACTIVE) == 0) return;
         boolean menuClosed = click.menuCloses && event.getWindowId() == click.window && screen.front() == click.window;
         if (menuClosed) click.menuCloses = false;
-        else advance();
+        else advance(Reason.WINDOW_SWITCHED);
     }
 
     /** A page scrolls by itself and stays the same page. Anywhere else the next item may be in place of the clicked one. */
     private void scrolled(AccessibilityEvent event) {
-        if (click != null && !click.app.readsWebPage() && event.getWindowId() == click.window) advance();
+        if (click != null && !click.app.readsWebPage() && event.getWindowId() == click.window) advance(Reason.SCROLLED);
     }
 
     private void changed(AccessibilityEvent event) {
         if (click == null || event.getWindowId() != click.window || event.getEventTime() < click.at) return;
         if ((event.getContentChangeTypes() & PANE_SHOWN) != 0) announced(event);
-        else if (click.app.readsWebPage() && hostChanged(event) && !focusReturned(event)) advance();
+        else if (click.app.readsWebPage() && hostChanged(event) && !focusReported(event)) advance(Reason.NAVIGATED);
     }
 
     /**
-     * Chromium reports a new document as a change of its host view, without saying which kind. Any other frame reports what
-     * changed below it, the notice being added included, so a frame counts only without a kind. Chromium's bookmark panel
-     * is such a frame too and reports itself the same way as it opens.
+     * Chromium reports a new document as a change of its host view's content, without saying which kind. Any other frame
+     * reports what changed below it, the notice being added included, so a frame counts only without a kind. Chromium's
+     * bookmark panel is such a frame too and reports itself the same way as it opens. A frame whose state changed is never
+     * the page: that is how the browser's own banners and panels come and go over it, like the offer to translate.
      */
     private boolean hostChanged(AccessibilityEvent event) {
+        if (event.getEventType() != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) return false;
         String type = String.valueOf(event.getClassName());
         if (!FRAME.equals(type)) return WEB_VIEW.equals(type);
         if (event.getContentChangeTypes() != AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED) return false;
-        if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && confirms(click.app, event)) return false;
         return !isNotice(screen.source(event));
     }
 
-    /** A window that gets the focus reports itself under its activity's name. What changes inside it has a view's name. */
-    private static boolean activityFocused(AccessibilityEvent event) {
-        return event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && event.getClassName() != null
-                && event.getContentChangeTypes() == AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED
-                && !event.getClassName().toString().startsWith("android.");
+    /**
+     * A window that gets the focus reports itself under its activity's name. A banner or panel of the browser that takes the
+     * focus or gives it up is a plain frame. What a page opens has neither name.
+     */
+    private static boolean focusMoved(AccessibilityEvent event) {
+        if (event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || event.getClassName() == null
+                || event.getContentChangeTypes() != AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED) return false;
+        String type = event.getClassName().toString();
+        return FRAME.equals(type) || !type.startsWith("android.");
     }
 
     /**
-     * Chromium's host view reports the focus coming back, as when the menu closes, just as it reports a new document. Only
-     * the first report right after the activity's own is taken for that, so a navigation at the same moment is one too many.
-     * It proves nothing about the page: {@link #stands} compares that at the next step as at any other.
+     * Chromium's host view reports that the focus moved, as when the menu closes or a banner makes way for the bookmark
+     * panel, just as it reports a new document. Only the first report right after each move is taken for that, so a
+     * navigation at the same moment is one too many. It proves nothing about the page: {@link #refusal} compares that at the
+     * next step as at any other.
      */
-    private boolean focusReturned(AccessibilityEvent event) {
+    private boolean focusReported(AccessibilityEvent event) {
         long since = event.getEventTime() - focusedAt;
-        boolean returned = FRAME.contentEquals(event.getClassName()) && event.getWindowId() == focusedWindow && since >= 0 && since <= REFOCUS_MS;
-        if (returned) focusedWindow = Screen.NO_WINDOW;
-        return returned;
+        boolean reported = FRAME.contentEquals(event.getClassName()) && event.getWindowId() == focusedWindow && since >= 0 && since <= REFOCUS_MS;
+        if (reported) focusedWindow = Screen.NO_WINDOW;
+        return reported;
     }
 
     private boolean samePage(Click since, AccessibilityNodeInfo root) {
@@ -328,11 +346,14 @@ final class SaveSync {
         return control != null && click.app.notices.contains(id(control)) && !fromPage(control);
     }
 
-    /** The words come with the event, so a control is asked for only if it says what the notice would say. */
+    /**
+     * The words come with the event, so a control is asked for only if it says what the notice would say. An event may name
+     * no app; the control always does.
+     */
     private void announced(AccessibilityEvent event) {
-        if (!click.source.contentEquals(String.valueOf(event.getPackageName())) || !confirms(click.app, event)) return;
+        if (event.getPackageName() != null && !click.source.contentEquals(event.getPackageName()) || !confirms(click.app, event)) return;
         AccessibilityNodeInfo control = screen.source(event);
-        if (isNotice(control)) click.announced.add(control);
+        if (isNotice(control) && click.source.contentEquals(String.valueOf(control.getPackageName()))) click.announced.add(control);
     }
 
     /** The answer may come late or never, so it is taken only while the click still stands. */
@@ -348,6 +369,7 @@ final class SaveSync {
         if (current.app.readsWebPage()) current.hosts = hosts(root);
         current.earlier = notice(current, root);
         current.phase = Phase.WAITING;
+        trace("first look", current, null);
         look(current);
     }
 
@@ -358,6 +380,7 @@ final class SaveSync {
             return;
         }
         current.phase = Phase.REPROBING;
+        trace("confirmed", current, null);
         main.postAtTime(() -> { if (proceeds(current)) probe(current, () -> read(current)); }, current.checked + CHECK_GAP_MS);
     }
 
@@ -401,7 +424,7 @@ final class SaveSync {
     private void read(Click current) {
         Item item = item(current);
         if (item == null) {
-            advance();
+            advance(Reason.NOTHING_READ);
             return;
         }
         if (!proceeds(current)) return;
@@ -416,10 +439,11 @@ final class SaveSync {
     /** The click stays current while the write waits its turn, so whatever the user does next still voids it. */
     private void keep(Click written, Item item) {
         try {
-            if (stands(written, Phase.WRITING))
-                new NotebookStore(store.context).saveFound(written.source, sourceLabel(written.source),
-                        item.title, item.author, item.link, () -> stands(written, Phase.WRITING));
+            boolean kept = stands(written) && new NotebookStore(store.context).saveFound(written.source, sourceLabel(written.source),
+                    item.title, item.author, item.link, () -> stands(written)) != null;
+            trace(kept ? "kept" : "not kept", written, null);
         } catch (Exception refused) {
+            trace("write failed", written, null);
             store.failed("Saved item", refused);
         } finally {
             main.post(() -> { if (click == written) click = null; });
@@ -427,38 +451,60 @@ final class SaveSync {
     }
 
     private boolean proceeds(Click current) {
-        if (stands(current, current.phase)) return true;
-        if (click == current) advance();   // An answer to an earlier click must not take the present one with it.
+        Reason refusal = refusal(current, current.phase);
+        if (refusal == null) return true;
+        if (click == current) advance(refusal);   // An answer to an earlier click must not take the present one with it.
         return false;
     }
 
-    /**
-     * The one guard. Time first: after the deadline nothing counts as a proof any more, whatever the screen shows. Looking
-     * at the screen takes a while, so what can change meanwhile is asked again at the end.
-     */
-    private boolean stands(Click since, Phase phase) {
-        if (phase.untilConfirmed() && SystemClock.uptimeMillis() >= since.at + CONFIRM_MS) return false;
-        return undisturbed(since) && onScreen(since, phase) && undisturbed(since);
+    /** What the library asks before it changes. */
+    private boolean stands(Click written) {
+        Reason refusal = refusal(written, Phase.WRITING);
+        if (refusal != null) trace("refused", written, refusal);
+        return refusal == null;
     }
 
-    /** Nothing done since, still switched on without a break, and not locked since, even if the phone is unlocked again. */
-    private boolean undisturbed(Click since) {
-        return since.epoch == interactionEpoch.get() && since.generation == generation() && allowed(since.app)
-                && since.locks == LibraryAccess.locks();
+    /**
+     * The one guard: null while the click still stands. Time first: after the deadline nothing counts as a proof any more,
+     * whatever the screen shows. Looking at the screen takes a while, so what can change meanwhile is asked again at the end.
+     */
+    private Reason refusal(Click since, Phase phase) {
+        if (phase.untilConfirmed() && SystemClock.uptimeMillis() >= since.at + CONFIRM_MS) return Reason.TIMED_OUT;
+        Reason refusal = disturbed(since);
+        if (refusal == null) refusal = offScreen(since, phase);
+        return refusal == null ? disturbed(since) : refusal;
+    }
+
+    /** Null if nothing was done since, still switched on without a break, and not locked since, even if the phone is unlocked again. */
+    private Reason disturbed(Click since) {
+        if (since.epoch != interactionEpoch.get()) return Reason.SUPERSEDED;
+        if (since.generation != generation()) return Reason.POLICY_CHANGED;
+        if (!allowed(since.app)) return Reason.UNAVAILABLE;
+        return since.locks == LibraryAccess.locks() ? null : Reason.LOCKED;
     }
 
     /** The window comes before its content, so the library never waits for an app other than the one clicked. */
-    private boolean onScreen(Click since, Phase phase) {
-        if (screen.front() != since.window) return false;
+    private Reason offScreen(Click since, Phase phase) {
+        if (screen.front() != since.window) return Reason.NOT_IN_FRONT;
         AccessibilityNodeInfo root = screen.root(since.window);
-        if (root == null || !since.source.contentEquals(String.valueOf(root.getPackageName()))) return false;
-        if (phase == Phase.PROBING) return true;
+        if (root == null || !since.source.contentEquals(String.valueOf(root.getPackageName()))) return Reason.CONTENT_GONE;
+        if (phase == Phase.PROBING) return null;
         AccessibilityNodeInfo button = now(since);
         Button state = state(since.app, button);
-        if (since.app.readsWebPage())
-            return samePage(since, root) && !(phase.proven() && state == Button.OFFERED);
+        if (since.app.readsWebPage()) {
+            if (!samePage(since, root)) return Reason.ANOTHER_PAGE;
+            return phase.proven() && state == Button.OFFERED ? Reason.NOT_SAVED : null;
+        }
         // Here only the button tells which item was saved. Once it is gone no notice can say so in its place.
-        return phase.proven() ? state == Button.SAVED && since.inPlace(button) : state != Button.GONE;
+        if (state == Button.GONE) return Reason.BUTTON_GONE;
+        return !phase.proven() || state == Button.SAVED && since.inPlace(button) ? null : Reason.NOT_SAVED;
+    }
+
+    /** For finding out on a phone why a save was not kept. Says how far it came and why it ended, never what was on the screen. */
+    private static void trace(String step, Click of, Reason reason) {
+        if (Log.isLoggable("TakuMemory", Log.DEBUG))
+            Log.d("TakuMemory", "Save " + step + " app=" + of.app + " phase=" + of.phase + " window=" + of.window + " byPanel=" + of.byPanel
+                    + (reason == null ? "" : " reason=" + reason));
     }
 
     private AccessibilityNodeInfo now(Click click) { return click.button == null ? null : screen.now(click.button); }

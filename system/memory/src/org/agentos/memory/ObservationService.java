@@ -13,7 +13,7 @@ import java.util.concurrent.*;
 public final class ObservationService extends AccessibilityService implements SaveSync.Screen {
  static volatile ObservationService current;
  /** Registered once for the life of the process, so it finds the running service instead of holding on to one. */
- private static final Runnable LOCKED=()->{ObservationService s=current;if(s!=null&&s.saves!=null)s.saves.advance();};
+ private static final Runnable LOCKED=()->{ObservationService s=current;if(s!=null&&s.saves!=null)s.saves.advance(SaveSync.Reason.LOCKED);};
  final Handler main=new Handler(Looper.getMainLooper());
  final ExecutorService io=new ThreadPoolExecutor(1,1,0,TimeUnit.MILLISECONDS,new ArrayBlockingQueue<>(1),new ThreadPoolExecutor.DiscardOldestPolicy());
  MemoryStore store;SaveSync saves;SurfaceClient surfaces;boolean connected;Runnable pending;String visibleId="";long lastOffer;
@@ -37,7 +37,7 @@ public final class ObservationService extends AccessibilityService implements Sa
   });
  }
  void openSuggestions(){try{startActivity(new android.content.Intent(this,MemoryActivity.class).putExtra("tab","suggestions").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK|android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP));}catch(Exception ignored){}}
- static void policyChanged(){ObservationService s=current;if(s!=null)s.main.post(()->{if(s.saves!=null)s.saves.advance();if(s.pending!=null)s.main.removeCallbacks(s.pending);s.withdrawAll();});}
+ static void policyChanged(){ObservationService s=current;if(s!=null)s.main.post(()->{if(s.saves!=null)s.saves.advance(SaveSync.Reason.POLICY_CHANGED);if(s.pending!=null)s.main.removeCallbacks(s.pending);s.withdrawAll();});}
  static void withdraw(String id){ObservationService s=current;if(s!=null)s.main.post(()->{if(s.connected)try{s.surfaces.dismiss(id);}catch(Exception ignored){}if(s.visibleId.equals(id))s.visibleId="";});}
  void withdrawAll(){if(!visibleId.isEmpty())withdraw(visibleId);}
  final ExecutorService notes=Executors.newSingleThreadExecutor();
@@ -136,6 +136,6 @@ public final class ObservationService extends AccessibilityService implements Sa
   }catch(Exception ignored){}
  }
  void accept(String id,int revision){withdraw(id);io.execute(()->{try{BrokerClient.call("accept",new JSONObject().put("id",id).put("revision",revision));}catch(Exception ignored){}});}
- @Override public void onInterrupt(){if(saves!=null)saves.advance();withdrawAll();}
- @Override public void onDestroy(){if(pending!=null)main.removeCallbacks(pending);if(saves!=null)saves.advance();if(surfaces!=null)surfaces.close();io.shutdownNow();current=null;super.onDestroy();}
+ @Override public void onInterrupt(){if(saves!=null)saves.advance(SaveSync.Reason.STOPPED);withdrawAll();}
+ @Override public void onDestroy(){if(pending!=null)main.removeCallbacks(pending);if(saves!=null)saves.advance(SaveSync.Reason.STOPPED);if(surfaces!=null)surfaces.close();io.shutdownNow();current=null;super.onDestroy();}
 }
