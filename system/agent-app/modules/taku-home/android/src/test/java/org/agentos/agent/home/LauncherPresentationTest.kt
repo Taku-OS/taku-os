@@ -8,9 +8,10 @@ import org.junit.Test
 import java.io.File
 
 class LauncherPresentationTest {
-  private fun app(pkg: String, activity: String = "Main") = LaunchableApp(
+  private fun app(pkg: String, activity: String = "Main", iconVersion: Int = 0) = LaunchableApp(
     "$pkg/.$activity", pkg, pkg, false, false, -1,
     LauncherPresentation.iconAsset(pkg, null),
+    iconVersion = iconVersion,
   )
 
   @Test fun groupsShippedTakuAppsWithoutLosingActivitiesOrGroupingUnrelatedApps() {
