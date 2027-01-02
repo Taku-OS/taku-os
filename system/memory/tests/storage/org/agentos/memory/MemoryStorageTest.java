@@ -605,6 +605,52 @@ public final class MemoryStorageTest {
         assertEquals(2, store.explicitPage(10).length());
     }
 
+    private static String calendar(String... lines) {
+        return "BEGIN:VCALENDAR\r\n" + String.join("\r\n", lines) + "\r\nEND:VCALENDAR";
+    }
+
+    private static JSONObject imported(LibraryControls controls, String file) throws Exception {
+        return controls.call("planImport", new JSONObject().put("ics", file), true);
+    }
+
+    @Test public void aDateThatDoesNotExistIsSkippedNotMoved() throws Exception {
+        MemoryStore store = store();
+        JSONObject result = imported(new LibraryControls(store), calendar(
+                "BEGIN:VEVENT", "SUMMARY:不存在的一天", "DTSTART:20270230T090000", "DTEND:20270230T100000", "END:VEVENT",
+                "BEGIN:VEVENT", "SUMMARY:闰日", "DTSTART;TZID=UTC:20280229T090000", "DTEND;TZID=UTC:20280229T100000", "END:VEVENT"));
+        assertEquals(1, result.getInt("skipped"));
+        assertEquals(1, result.getJSONArray("items").length());
+        assertEquals(1, store.explicitPage(10).length());
+        JSONObject leapDay = store.explicitPage(10).getJSONObject(0);
+        assertEquals("闰日", leapDay.getString("body"));
+        assertEquals("2028-02-29T09:00", leapDay.getJSONObject("schedule").getString("start"));
+    }
+
+    @Test public void aMovedInstanceOfARecurringEventIsSkippedWithItsSeries() throws Exception {
+        MemoryStore store = store();
+        JSONObject result = imported(new LibraryControls(store), calendar(
+                "BEGIN:VEVENT", "UID:weekly", "SUMMARY:周会", "RRULE:FREQ=WEEKLY", "DTSTART:20270305T090000", "DTEND:20270305T100000", "END:VEVENT",
+                "BEGIN:VEVENT", "UID:weekly", "RECURRENCE-ID:20270305T090000", "SUMMARY:周会", "DTSTART:20270305T100000", "DTEND:20270305T110000", "END:VEVENT"));
+        assertEquals(2, result.getInt("skipped"));
+        assertEquals(0, result.getJSONArray("items").length());
+        assertEquals(0, store.explicitPage(10).length());
+    }
+
+    @Test public void aCalendarWithNothingToImportSaysHowMuchItSkipped() throws Exception {
+        LibraryControls controls = new LibraryControls(store());
+        String birthday = calendar("BEGIN:VEVENT", "SUMMARY:生日", "DTSTART;VALUE=DATE:20270307", "END:VEVENT");
+        JSONObject result = imported(controls, birthday);
+        assertEquals(0, result.getJSONArray("items").length());
+        assertEquals(1, result.getInt("skipped"));
+        assertThrows("a grant is still refused", SecurityException.class, () -> controls.call("planImport",
+                new JSONObject().put("ics", birthday).put("allowUse", true), false));
+        String[] tooMany = new String[51];
+        java.util.Arrays.fill(tooMany, String.join("\r\n", "BEGIN:VEVENT", "SUMMARY:x", "DTSTART:20270305T090000", "DTEND:20270305T100000", "END:VEVENT"));
+        for (String file : List.of("", "not a calendar", calendar(), "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:x", calendar(tooMany)))
+            assertEquals("INVALID_PLAN_IMPORT", assertThrows(file, IllegalArgumentException.class, () -> imported(controls, file)).getMessage());
+        assertThrows(IllegalArgumentException.class, () -> controls.call("planImport", new JSONObject().put("events", new JSONArray()), true));
+    }
+
     @Test public void oneCallWritesBothHalvesOfTheSettings() throws Exception {
         LibraryControls controls = new LibraryControls(store());
         JSONObject now = controls.configure(new JSONObject().put("autoOrganize", false)

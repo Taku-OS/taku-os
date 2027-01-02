@@ -159,7 +159,10 @@ final class LibraryControls {
         return new JSONObject().put("id", id).put("restored", true);
     }
 
-    /** Importing the same event twice leaves one entry. Events come from the calendar page or from an .ics file. */
+    /**
+     * Importing the same event twice leaves one entry. Events come from the calendar page or from an .ics file.
+     * A file whose events were all skipped is an answer, not an error.
+     */
     private JSONObject importPlans(JSONObject p, boolean local) throws Exception {
         List<JSONObject> events = new ArrayList<>();
         int skipped = 0;
@@ -171,7 +174,7 @@ final class LibraryControls {
             JSONArray selected = p.getJSONArray("events");
             for (int i = 0; i < selected.length(); i++) events.add(selected.getJSONObject(i));
         }
-        if (events.isEmpty() || events.size() > MAX_IMPORT) throw new IllegalArgumentException("INVALID_PLAN_IMPORT");
+        if (events.isEmpty() && skipped == 0 || events.size() > MAX_IMPORT) throw new IllegalArgumentException("INVALID_PLAN_IMPORT");
         boolean allow = allowed(p, local);
         JSONArray saved = new JSONArray();
         for (JSONObject event : events) {

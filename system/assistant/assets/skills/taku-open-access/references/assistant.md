@@ -175,7 +175,7 @@ The same provider manages both stores as one library. Every method refuses ordin
 | `libraryWrite` | `kind:"capture"`, `action:"delete"`, `id` | Deletes one captured record or conversation turn |
 | `profileSet` | none, or `key`, `value`, `allowUse` | Without arguments, the details the assistant may use (none while `queryEnabled` is off). With them, a receipt for that detail only. An empty `value` removes it |
 | `personAllow` | `name`, `allowed` | Whether a person may appear in the card the assistant receives |
-| `planImport` | `events` (`title`, `start`, `end`, `zone`) or `ics` | Saved plans and `skipped`, which counts all-day, recurring and unreadable events |
+| `planImport` | `events` (`title`, `start`, `end`, `zone`) or `ics` | Saved plans and `skipped`, which counts all-day, recurring and unreadable events. An `ics` with only such events returns empty `items`; one without events fails with `INVALID_PLAN_IMPORT` |
 | `clearCaptures` | none | Erases automatic records and what was derived from them. Saved memories and saved items stay |
 | `reminders` | none | `conflicts`, `suggestions`, `ongoing`, `nearby` |
 | `setup` | none | `needed`: whether the user has yet to confirm recording for the first time |
